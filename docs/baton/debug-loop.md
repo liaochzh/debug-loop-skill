@@ -1,6 +1,6 @@
 # debug-loop skill：settle/findtap 判据 + 文档下沉（baton）
 
-> 最后更新：2026-11-12
+> 最后更新：2026-11-17
 > 本文件 owner：`~/.config/opencode/skills/debug-loop` 这条线（**目录级软链** → `~/Projects/debug-loop-skill`，GitHub `liaochzh/debug-loop-skill`，private）。方案与审查（r1「需修改」→ r2「有条件通过」）已归档：`docs/archive/2026-11-debugloop-next与iOS回退.md`（内部归档，不入库；原 `plan/20261027-debugloop-next{,.review}.md`、`review/debugloop-next{,.r2}.md`、`review/20261104-ios-sandbox-fallback-appium-pointer{,.r2}.md`）。
 
 ## 模块结构
@@ -8,7 +8,7 @@
 - 历史回滚点：`~/debug-loop-snap-20261027/`（入库前的快照；现可直接 `git revert`/`git checkout`）
 - 判据公共段：`scripts/android/_common.sh`（`MIN_DUMP_BYTES` / `SETTLE_MIN_PNG_BYTES` / `SETTLE_FRAME_ALARM` / `ui_has_semantics()`）
 - 被测对象：`scripts/android/settle.sh`、`scripts/android/findtap.sh`
-- 回归：`scripts/test_common.sh`（G1–G13，112 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（43 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）；`scripts/test_all.sh` 串联六项
+- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（46 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（143 项）；`scripts/test_all.sh` 串联九项
 - 文档：`SKILL.md`（371 行）+ `references/{macos-smart,appium-ios-device,maestro-flow-snippets,troubleshooting,autoDebug-task-template}.md`
 
 ## 关键约束
@@ -168,7 +168,32 @@
   且**不能**用 `cd` / `&&` / 重定向 / 行首 `VAR=`（切目录靠 shell 工具的 `workdir`，设变量用 `--` 之后的 `env`）。
   完整对照表见 `references/autoDebug-task-template.md` §命令形态。
 
+## 流程固化 + 分级回放 + 取证包（2026-11-17）
+
+方案 `~/docs/plan/20261117-autodebug-flow-replay.md`（v3；设计侧审查 r1 有条件通过 → r2 通过，档案同目录 `.review.md` / `.review.r2.md`）。代码审查：`docs/review/20261117-autodebug-flow-replay-code{,.r2}.md`（r1 不通过 P0×1+P1×5+P2×7 → 修复 → **r2 LGTM**；r2 余 5 条 P2 中 4 条已跟进，`.bak` 同秒窄窗保留为已知限制）。
+
+### 落地
+- `scripts/flow_save.sh`：把已跑通序列固化到项目 `docs/test/debug-loop/flows/<名>.json` + 自动重建 `index.md`。**分级**：坐标点击 / 基线危险词（点击关键词）/ 扩展危险词（命令串：`clean` `uninstall` `pm clear`）/ `--allow-danger`/`--allow-weak` / `profile≠ui` / 无断言（观察型）/ iOS·ios-device·macOS ⇒ **B 级**，否则 A。同名覆盖留 `.bak.<时间戳>`，原子写 + 写后回读。
+- `scripts/flow_run.sh`：回放。**B 级未授权 rc=6 且零设备动作**；`--from-step N` 续跑（仍受门禁）；每步即写 `build/debug/flows/<名>-<ts>/journal.jsonl`，失败落 `fail-snapshot.txt` 并打印「禁止整流程重跑」。**rc=6 只属于门禁**，步骤脚本自身 rc=6（如 `input.sh` 读回不符）只记步骤表 ⇒ 流程 rc=1。
+- `scripts/evidence.sh`：一条命令出取证包 `build/debug/evidence/<ts>/`（settle → snapshot → logs 异常摘要 → 可选断言）；`--artifact` 走无设备路径读 `.last_*` 锁，输出路径/存在/`sha256`（目录产物给 `sha256(Info.plist)` + 文件数）。
+- `scripts/_danger_words.sh`：两层表单一来源。基线表与 `tap_verify.sh` 原字面量**逐字一致**（行为保持），扩展表只给 `flow_save`。
+- `scripts/_flow_index.py`：索引重建单一实现（flow_save/flow_run 共用）；`scripts/test_flow.sh`（143 项离线桩回归，第 9 项接入 `test_all.sh`）。
+- `templates/flows/{smoke,login,collect,build-collect}.json`：`device` 留空 ⇒ 按 adb 默认首台；`login` 凭据走 `--text-from … --key ACCOUNT/PASSWORD`（密码 `--mask`）；`collect`/`build-collect` 观察型 ⇒ B 级。
+- 文档：`SKILL.md` 前置检查加第 5 步 + 新增「流程固化与回放」节；`references/autoDebug-task-template.md` 加回放任务书 + 硬条款「未获用户同意不得授予 `--allow-confirm`」；`opencode.jsonc` 的 autoDebug system 加「回放优先」+ 中止白名单第 6 类 + 回放失败例外，build system 加 A 级直跑 / B 级先 `question`。
+
+### 验证
+- 离线：`test_flow.sh` 143 ✅、`test_all.sh` 九项全绿、`test_bg.sh -f 静态` ✅、`test_interact.sh` 184 ✅（词表重构回归）、`verify-env-guard.py --gate --quiet` rc=0。
+- 真机（Android，占位设备 `R58M00TEST1`）：语义 3 步流程（`android/settle.sh` → `snapshot.sh --platform android` → `assert_page.sh --has <页面文案>`）固化判 A → 回放 rc=0；坐标流程判 B → 未授权 rc=6 且**未建 bundle**；`evidence.sh --has <文案>` rc=0（settle/snapshot/assert 全 ✅，logs 因 App 未运行 ⚠️ 不致命）。
+- 未执行：iOS 模拟器 / macOS 降级流程（本机无已 boot 模拟器、无 Flutter 工程 + 已构建 App；两条降级路径都要求 `pubspec.yaml`）；双设备选台（仅有 1 台在线）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
+
+### 本轮新增的坑
+- **脚本没有可执行位**：`scripts/` 下多数脚本仅以 `bash <脚本>` 形态调用（无 +x）。回放若直接 `bash -c "<脚本> …"` 会 `Permission denied`（rc=126）⇒ 必须显式前置解释器（`bash` / `.py` 用 `python3`）。`test_flow.sh` 已用 644 桩锁住。
+- **同一秒内多次回放会撞 bundle 目录**：`<名>-<ts>` 秒级时间戳不够，第二个 bundle 会覆盖第一个（journal 串行）。现按 `-2/-3` 递增避让（`evidence.sh` 同）。
+- **陈旧流程必然失败**：真机页面漂移（设备换页）后原断言必然 rc=1 —— 这是正确行为，按 `--from-step` / 重新 `flow_save` 处理，不要整流程重跑。
+- 测试断言别用 `ls -t` 取「最近一次」产物：同秒并列时顺序不定，从脚本输出里解析 journal/取证包路径更稳。
+
 ## 发布（推送到 GitHub）
+
 - 本机权限层对所有 agent 硬性 deny `git push*`（build / autoDebug / commit 档），**不要反复重试**；agent 唯一发布入口是白名单脚本：
   ```bash
   bash ~/.config/opencode/scripts/publish.sh ~/Projects/debug-loop-skill          # 发布当前分支
