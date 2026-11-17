@@ -184,7 +184,11 @@
 ### 验证
 - 离线：`test_flow.sh` 143 ✅、`test_all.sh` 九项全绿、`test_bg.sh -f 静态` ✅、`test_interact.sh` 184 ✅（词表重构回归）、`verify-env-guard.py --gate --quiet` rc=0。
 - 真机（Android，占位设备 `R58M00TEST1`）：语义 3 步流程（`android/settle.sh` → `snapshot.sh --platform android` → `assert_page.sh --has <页面文案>`）固化判 A → 回放 rc=0；坐标流程判 B → 未授权 rc=6 且**未建 bundle**；`evidence.sh --has <文案>` rc=0（settle/snapshot/assert 全 ✅，logs 因 App 未运行 ⚠️ 不致命）。
-- 未执行：iOS 模拟器 / macOS 降级流程（本机无已 boot 模拟器、无 Flutter 工程 + 已构建 App；两条降级路径都要求 `pubspec.yaml`）；双设备选台（仅有 1 台在线）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
+- 补充验证（2026-11-18，iOS 模拟器，`iPhone 18 Pro`）：桩工程（`$TMPDIR` 下最小 `pubspec.yaml` + `.debug.env`，非真实 App）——
+  单步流程 `ios/shot.sh` 固化判 **B**（降级平台 + 观察型）→ 未授权 **rc=6 零动作** → 授权后 **rc=0**（截图 3.5 MB）；
+  UDID 不符 **rc=1 不换机**；`evidence.sh --platform ios` **rc=0**（maestro 语义 34 节点，logs 因 App 未运行 ⚠️ 不致命）。
+  附带确认：`ios/*` 脚本要求工程根有 `pubspec.yaml`（缺失即 rc=1，属正常前置）。
+- 仍未执行：iOS 模拟器 `snapshot` rc=3 的降级分支（本次语义树可用，未触发）；macOS 流程（需已构建 `.app`）；双设备选台（仅 1 台 Android 在线）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
 
 ### 本轮新增的坑
 - **脚本没有可执行位**：`scripts/` 下多数脚本仅以 `bash <脚本>` 形态调用（无 +x）。回放若直接 `bash -c "<脚本> …"` 会 `Permission denied`（rc=126）⇒ 必须显式前置解释器（`bash` / `.py` 用 `python3`）。`test_flow.sh` 已用 644 桩锁住。
