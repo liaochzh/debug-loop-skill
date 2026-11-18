@@ -1,6 +1,6 @@
 # debug-loop skill：settle/findtap 判据 + 文档下沉（baton）
 
-> 最后更新：2026-11-17
+> 最后更新：2026-11-18
 > 本文件 owner：`~/.config/opencode/skills/debug-loop` 这条线（**目录级软链** → `~/Projects/debug-loop-skill`，GitHub `liaochzh/debug-loop-skill`，private）。方案与审查（r1「需修改」→ r2「有条件通过」）已归档：`docs/archive/2026-11-debugloop-next与iOS回退.md`（内部归档，不入库；原 `plan/20261027-debugloop-next{,.review}.md`、`review/debugloop-next{,.r2}.md`、`review/20261104-ios-sandbox-fallback-appium-pointer{,.r2}.md`）。
 
 ## 模块结构
@@ -236,3 +236,12 @@
 - 坑：`references/maestro-flow-snippets.md` 原建议 `source .debug-login.secret`，含组头行会被当命令执行 ⇒ 已改为 `_secret.py get` 命令替换。
 - 真机闭环（2026-11-14，`R58M00TEST1`，Android Settings 搜索框，仅验证输入管线）：`input.sh --id search_src_text --text-from .debug-login.secret --account buyer --key ACCOUNT` rc=0 → `assert_page --has acctA1 --has-not acctB1 --has-not flat-acct` 3/3；密码 `--mask` rc=0 且 stdout 无明文；切 `merchant` 后 `has acctB1` 且 `has-not acctA1`；`--account ghost` rc=2 并提示「可用组: buyer, merchant」；清理 + 回桌面成功。截图归档 `~/docs/test/debug-loop/20261114-multi-account/shot-{groupA,groupB,cleanup}.png`（夹具工程建在 `$TMPDIR/opencode/dbg-tonge`，凭据文件已删）。
 - 方案/审查：`docs/plan/20261112-multi-account-secret{,.review}.md`、`docs/review/20261112-multi-account-secret{,.r2}.md`；提交 `fa158a0`（15 文件，测试 184 项），baton 收尾 `d3946b6` / `720834e`。
+
+## Appium 宿主服务 + 沙箱快失败（2026-11-16）
+
+- **谁来起 `:4723`**：宿主直跑自动拉起；**`safe_run` 沙箱内不启动**（Seatbelt 由子进程继承且终身不可脱 ⇒ 沙箱内起的 appium 即使 `/status` ready，做 WDA 时 xcodebuild/devicectl/mach 全被拒 = 残废服务）。沙箱内未就绪 ⇒ `rc=3` 快失败 + 打印宿主命令，**不要重试、不要换形态**。
+- `scripts/appium/host_server.sh ensure|status|stop`（宿主执行）：幂等复用；`stop` 只杀自己 pid 文件记录且命令行含 appium 的进程，不误杀手工服务；沙箱内调用 rc=2。产物 `build/debug/appium-host.{log,pid}`（与沙箱内 `appium.log` 分开）。
+- 就绪判据单一来源 `scripts/appium/_ready.sh`：必须 `"ready": true`（只匹配 `"ready"` 子串会把 `ready:false` 判成就绪）。
+- `wda_prepare.sh` 产物目录改为 `debug-info/wda-prebuilt`（`rm -rf build` 不清），`_common.sh` 自动发现按「新路径 → 旧 `build/debug/wda-prebuilt`」回退；`.debug.env` 新增 `IOS_XCTESTRUN` / `IOS_PREBUILT_WDA`（避免把含 UDID 的绝对路径提交进仓库）。
+- `safe_run.sh` 的 `ALLOW_ROOTS` 同时登记 `~/projects` 与 `~/Projects`：匹配器大小写敏感、macOS FS 不敏感 ⇒ 只登记一种会让另一方向恒 rc=2（2026-11-16 事故：16 拒中 13 拒纯属此因）。文档与 README 统一写小写磁盘真名。
+- 回归：`test_appium_host.sh` 70 项（假 `/status` 服务 + PATH 剥离 appium，钉死幂等复用/不误杀/rc 契约）、`test_safe_run.sh` 46 项。提交 `df8fa09`。
