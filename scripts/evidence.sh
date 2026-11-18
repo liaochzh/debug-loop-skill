@@ -188,6 +188,10 @@ artifact_report() {
       if [ -f "$path/Info.plist" ]; then
         hash="$(shasum -a 256 "$path/Info.plist" | awk '{print $1}')"
         extra="${extra} sha256(Info.plist)=${hash}"
+      elif [ -f "$path/Contents/Info.plist" ]; then
+        # macOS .app 的 Info.plist 在 Contents/ 下（iOS 模拟器 bundle 在根）
+        hash="$(shasum -a 256 "$path/Contents/Info.plist" | awk '{print $1}')"
+        extra="${extra} sha256(Contents/Info.plist)=${hash}"
       else
         extra="${extra} sha256=—（目录，无 Info.plist）"
       fi
@@ -209,7 +213,7 @@ artifact_report() {
     say "结论: FAIL（${missing} 项缺失）"
     return 1
   fi
-  say "结论: PASS（产物存在且已算 sha256）"
+  say "结论: PASS（产物存在；文件给 sha256，目录给文件数 + Info.plist sha）"
   return 0
 }
 

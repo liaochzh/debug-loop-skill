@@ -8,7 +8,7 @@
 - 历史回滚点：`~/debug-loop-snap-20261027/`（入库前的快照；现可直接 `git revert`/`git checkout`）
 - 判据公共段：`scripts/android/_common.sh`（`MIN_DUMP_BYTES` / `SETTLE_MIN_PNG_BYTES` / `SETTLE_FRAME_ALARM` / `ui_has_semantics()`）
 - 被测对象：`scripts/android/settle.sh`、`scripts/android/findtap.sh`
-- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（46 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（143 项）；`scripts/test_all.sh` 串联九项
+- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（46 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（146 项）；`scripts/test_all.sh` 串联九项
 - 文档：`SKILL.md`（371 行）+ `references/{macos-smart,appium-ios-device,maestro-flow-snippets,troubleshooting,autoDebug-task-template}.md`
 
 ## 关键约束
@@ -182,7 +182,7 @@
 - 文档：`SKILL.md` 前置检查加第 5 步 + 新增「流程固化与回放」节；`references/autoDebug-task-template.md` 加回放任务书 + 硬条款「未获用户同意不得授予 `--allow-confirm`」；`opencode.jsonc` 的 autoDebug system 加「回放优先」+ 中止白名单第 6 类 + 回放失败例外，build system 加 A 级直跑 / B 级先 `question`。
 
 ### 验证
-- 离线：`test_flow.sh` 143 ✅、`test_all.sh` 九项全绿、`test_bg.sh -f 静态` ✅、`test_interact.sh` 184 ✅（词表重构回归）、`verify-env-guard.py --gate --quiet` rc=0。
+- 离线：`test_flow.sh` 146 ✅、`test_all.sh` 九项全绿、`test_bg.sh -f 静态` ✅、`test_interact.sh` 184 ✅（词表重构回归）、`verify-env-guard.py --gate --quiet` rc=0。
 - 真机（Android，占位设备 `R58M00TEST1`）：语义 3 步流程（`android/settle.sh` → `snapshot.sh --platform android` → `assert_page.sh --has <页面文案>`）固化判 A → 回放 rc=0；坐标流程判 B → 未授权 rc=6 且**未建 bundle**；`evidence.sh --has <文案>` rc=0（settle/snapshot/assert 全 ✅，logs 因 App 未运行 ⚠️ 不致命）。
 - 补充验证（2026-11-18，iOS 模拟器，`iPhone 18 Pro`）：桩工程（`$TMPDIR` 下最小 `pubspec.yaml` + `.debug.env`，非真实 App）——
   单步流程 `ios/shot.sh` 固化判 **B**（降级平台 + 观察型）→ 未授权 **rc=6 零动作** → 授权后 **rc=0**（截图 3.5 MB）；
@@ -190,7 +190,12 @@
   附带确认：`ios/*` 脚本要求工程根有 `pubspec.yaml`（缺失即 rc=1，属正常前置）。
 - 降级分支实测（`SAFE_RUN_PROFILE=ui` 注入沙箱条件）：`snapshot` **rc=3** ⇒ 取证包自动降级 `shot.png`（主证据）+ `logs.txt`，结论「仅观测，不能声称功能验证通过」。
 - 双设备选台实测（真机 `R58M00TEST1` + `emulator-5554`）：流程绑模拟器 ⇒ 步骤日志 `设备: emulator-5554`；绑真机 ⇒ `设备: R58M00TEST1`；绑不存在设备 ⇒ **rc=1** 并列出两台在线设备（不静默换机）。
-- 仍未执行：macOS 流程（需已构建 `.app` 与窗口）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
+- macOS 回放实测（桩 `.app`：`Contents/MacOS/<名>` 为可执行脚本 + `Contents/Info.plist`，工程根有 `pubspec.yaml` + `MACOS_APP_NAME`）：
+  `macos/run.sh` + `macos/logs.sh` 两步流程固化判 **B**（降级平台 + 观察型）→ 未授权 **rc=6** → 授权后 **rc=0**，`app.log` 收到 App stdout。
+  未跑 `macos/shot.sh`：它抓**全屏**（会拍下用户桌面），不适合验证。
+- **macOS artifact 缺陷（已修）**：`.app` 的 `Info.plist` 在 `Contents/` 下，原实现只查 bundle 根 ⇒ 永远报「目录，无 Info.plist」。
+  现按「根 → `Contents/Info.plist`」两级查找并标注来源；结论文案同步改为「文件给 sha256，目录给文件数 + Info.plist sha」。
+- 仍未执行：`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`；文件/目录/sha256/全平台扫描已由 146 项回归与桩产物覆盖）。
 
 ### 本轮新增的坑
 - **脚本没有可执行位**：`scripts/` 下多数脚本仅以 `bash <脚本>` 形态调用（无 +x）。回放若直接 `bash -c "<脚本> …"` 会 `Permission denied`（rc=126）⇒ 必须显式前置解释器（`bash` / `.py` 用 `python3`）。`test_flow.sh` 已用 644 桩锁住。

@@ -661,6 +661,17 @@ if ! skip_case "artifact"; then
   grep -q 'sha256(Info.plist)=' "$SUM2" && pass "目录产物输出 Info.plist sha256" || fail "目录产物缺 Info.plist sha256"
   grep -q 'files=2' "$SUM2" && pass "目录产物输出文件数" || fail "目录产物缺文件数"
 
+  # macOS .app 布局：Info.plist 在 Contents/ 下（与 iOS bundle 根不同）—— 必须同样给出 sha256
+  mkdir -p "$PROJ/build/debug/MacDemo.app/Contents/MacOS"
+  printf '<plist/>\n' > "$PROJ/build/debug/MacDemo.app/Contents/Info.plist"
+  printf '#!/bin/bash\n' > "$PROJ/build/debug/MacDemo.app/Contents/MacOS/MacDemo"
+  printf '%s\n' "$PROJ/build/debug/MacDemo.app" > "$PROJ/build/debug/.last_macos_app"
+  run_evid --platform macos --artifact
+  expect_rc "macOS 目录产物校验 rc=0" 0 "$LAST_RC"
+  SUM3="$(bundle_of_last)/summary.txt"
+  grep -q 'sha256(Contents/Info.plist)=' "$SUM3" && pass "macOS bundle 取 Contents/Info.plist sha256" || fail "macOS bundle 缺 Contents/Info.plist sha256"
+  grep -q 'files=2' "$SUM3" && pass "macOS bundle 输出文件数" || fail "macOS bundle 缺文件数"
+
   run_evid --platform ios-device --artifact
   expect_rc "锁文件缺失 rc=1" 1 "$LAST_RC"
   # build-collect 模板不带 --platform 且构建后设备常不在线 ⇒ 全平台扫描必须仍能出结论
