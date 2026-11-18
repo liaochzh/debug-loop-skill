@@ -105,7 +105,7 @@
   修法：新增 `--editable-index N`（页面上第 N 个可编辑框，上→下排序），定位与读回都用它。
 - 门禁：`test_interact.sh` **137 项**、`test_common.sh` **120 项**、`test_all.sh` 七项全绿。
 
-### 真机验证结论（2026-11-12 第二轮：Android 12 真机 moto_g_pure `ZY22GT4HNG`）
+### 真机验证结论（2026-11-12 第二轮：Android 12 真机 moto_g_pure `R58M00TEST1`）
 
 设备：**真实 Android 12 真机**（不是模拟器），App = `com.xiaotunsmart.tonge` 登录页 + 系统设置搜索。
 
@@ -138,7 +138,7 @@
 - **`_field_target` 的 rc=1 是预期路径**：用 `|| echo '{}'` 兜会把 JSON 与 `{}` 拼进同一条流，下游 `json.load` 直接失败 ⇒ 候选清单静默丢失（用 `|| true`）。
 - 校验阶段空树要**重取一次**，仍空 ⇒ rc=4；混成 rc=6（读回不符）会把排障引向「IME 掉字」。
 - **`require_device` 不读 `ANDROID_SERIAL`**：`adb devices` 首台即目标。模拟器 + 真机同时在线时首台可能是真机
-  （实测 `ZY22GT4HNG` 排在 `emulator-5554` 前，脚本全线改打真机）⇒ 要么只留目标设备，要么先 `adb devices` 核实。
+  （实测 `R58M00TEST1` 排在 `emulator-5554` 前，脚本全线改打真机）⇒ 要么只留目标设备，要么先 `adb devices` 核实。
 - **autoDebug 子代理的模型 `opencode-go/beam-free#high` 在本机被地域拦截**（`This model is not available in your country`，
   两次派发均失败）⇒ 需真机回归时先确认该 agent 的模型可用，否则由主会话按机械命令接手。
 
@@ -153,9 +153,9 @@
   ⚠️ 调用点必须写成 `if fn; then rc=0; else rc=$?; fi` —— 函数体内会 `set -e`，用 `set +e; fn; rc=$?` 会静默 exit 1。
 
 ### 真机 + 模拟器实测（autoDebug，2026-11-12 第三轮）
-- **多设备选择四态全 PASS**：默认（首台=真机 `ZY22GT4HNG`，bounds `[0,0][720,1600]`）；`ANDROID_SERIAL=emulator-5554`
+- **多设备选择四态全 PASS**：默认（首台=真机 `R58M00TEST1`，bounds `[0,0][720,1600]`）；`ANDROID_SERIAL=emulator-5554`
   ⇒ `[0,0][1080,2400]`；`=ghost-9999` 与 `='*'` ⇒ **rc=1**「不在线」且不输出任何快照行（失败关闭、无 glob 误匹配）。
-- **maestro 设备路由实测同机**：`ANDROID_SERIAL=ZY22GT4HNG` / `=emulator-5554` 分别打印
+- **maestro 设备路由实测同机**：`ANDROID_SERIAL=R58M00TEST1` / `=emulator-5554` 分别打印
   `🎭 平台: android | 设备: <id>` ⇒ `resolve_device` 的优先级改动真生效（真机中文 locale 令 `Tap on "Search settings"`
   失败、flow rc=1，但设备选择判据与 flow 成败无关）。
 - **真机输入闭环未回归**：真机 Settings 搜索框（`android:id/search_src_text`，空时 text=`搜索…`）
@@ -228,5 +228,5 @@
 - 顺带修既有缺陷：`input.sh` 的 `--text-from -` 原被当成未知参数（文档却说等价 stdin）⇒ 现真正走 stdin，并有用例锁住；stdin 配 `--key` 改为 rc=2（不再静默忽略键名）。
 - 未做：真实账号登录 + `assert_page has:<账号标识>` 身份断言（真机只验证了输入管线，见下条）；`.debug.env` 不做 flavor→账号映射；`flow` 的 `type` 步骤仍只收内联 text。
 - 坑：`references/maestro-flow-snippets.md` 原建议 `source .debug-login.secret`，含组头行会被当命令执行 ⇒ 已改为 `_secret.py get` 命令替换。
-- 真机闭环（2026-11-14，`R38N405KJYB`，Android Settings 搜索框，仅验证输入管线）：`input.sh --id search_src_text --text-from .debug-login.secret --account buyer --key ACCOUNT` rc=0 → `assert_page --has acctA1 --has-not acctB1 --has-not flat-acct` 3/3；密码 `--mask` rc=0 且 stdout 无明文；切 `merchant` 后 `has acctB1` 且 `has-not acctA1`；`--account ghost` rc=2 并提示「可用组: buyer, merchant」；清理 + 回桌面成功。截图归档 `~/docs/test/debug-loop/20261114-multi-account/shot-{groupA,groupB,cleanup}.png`（夹具工程建在 `$TMPDIR/opencode/dbg-tonge`，凭据文件已删）。
+- 真机闭环（2026-11-14，`R58M00TEST1`，Android Settings 搜索框，仅验证输入管线）：`input.sh --id search_src_text --text-from .debug-login.secret --account buyer --key ACCOUNT` rc=0 → `assert_page --has acctA1 --has-not acctB1 --has-not flat-acct` 3/3；密码 `--mask` rc=0 且 stdout 无明文；切 `merchant` 后 `has acctB1` 且 `has-not acctA1`；`--account ghost` rc=2 并提示「可用组: buyer, merchant」；清理 + 回桌面成功。截图归档 `~/docs/test/debug-loop/20261114-multi-account/shot-{groupA,groupB,cleanup}.png`（夹具工程建在 `$TMPDIR/opencode/dbg-tonge`，凭据文件已删）。
 - 方案/审查：`docs/plan/20261112-multi-account-secret{,.review}.md`、`docs/review/20261112-multi-account-secret{,.r2}.md`；提交 `fa158a0`（15 文件，测试 184 项），baton 收尾 `d3946b6` / `720834e`。
