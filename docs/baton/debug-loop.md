@@ -195,7 +195,8 @@
   未跑 `macos/shot.sh`：它抓**全屏**（会拍下用户桌面），不适合验证。
 - **macOS artifact 缺陷（已修）**：`.app` 的 `Info.plist` 在 `Contents/` 下，原实现只查 bundle 根 ⇒ 永远报「目录，无 Info.plist」。
   现按「根 → `Contents/Info.plist`」两级查找并标注来源；结论文案同步改为「文件给 sha256，目录给文件数 + Info.plist sha」。
-- 仍未执行：`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`；文件/目录/sha256/全平台扫描已由 146 项回归与桩产物覆盖）。
+- 真 APK 产物校验实测：131 MB 真实 APK ⇒ `--artifact` 输出 `size=131387026` + `sha256=4711feb0…5edeb`，与独立 `shasum -a 256` **逐字一致**（此前只用桩文件验过）。
+- 未覆盖只剩「真实 Flutter 构建产物」（需工程与 gradle 依赖）；`--artifact` / 回放 / 取证各分支均已实测。
 
 ### 本轮新增的坑
 - **脚本没有可执行位**：`scripts/` 下多数脚本仅以 `bash <脚本>` 形态调用（无 +x）。回放若直接 `bash -c "<脚本> …"` 会 `Permission denied`（rc=126）⇒ 必须显式前置解释器（`bash` / `.py` 用 `python3`）。`test_flow.sh` 已用 644 桩锁住。
