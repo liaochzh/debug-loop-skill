@@ -188,7 +188,9 @@
   单步流程 `ios/shot.sh` 固化判 **B**（降级平台 + 观察型）→ 未授权 **rc=6 零动作** → 授权后 **rc=0**（截图 3.5 MB）；
   UDID 不符 **rc=1 不换机**；`evidence.sh --platform ios` **rc=0**（maestro 语义 34 节点，logs 因 App 未运行 ⚠️ 不致命）。
   附带确认：`ios/*` 脚本要求工程根有 `pubspec.yaml`（缺失即 rc=1，属正常前置）。
-- 仍未执行：iOS 模拟器 `snapshot` rc=3 的降级分支（本次语义树可用，未触发）；macOS 流程（需已构建 `.app`）；双设备选台（仅 1 台 Android 在线）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
+- 降级分支实测（`SAFE_RUN_PROFILE=ui` 注入沙箱条件）：`snapshot` **rc=3** ⇒ 取证包自动降级 `shot.png`（主证据）+ `logs.txt`，结论「仅观测，不能声称功能验证通过」。
+- 双设备选台实测（真机 `R58M00TEST1` + `emulator-5554`）：流程绑模拟器 ⇒ 步骤日志 `设备: emulator-5554`；绑真机 ⇒ `设备: R58M00TEST1`；绑不存在设备 ⇒ **rc=1** 并列出两台在线设备（不静默换机）。
+- 仍未执行：macOS 流程（需已构建 `.app` 与窗口）；`build-collect --artifact` 真 APK（无工程的 `.last_android_apk`）。
 
 ### 本轮新增的坑
 - **脚本没有可执行位**：`scripts/` 下多数脚本仅以 `bash <脚本>` 形态调用（无 +x）。回放若直接 `bash -c "<脚本> …"` 会 `Permission denied`（rc=126）⇒ 必须显式前置解释器（`bash` / `.py` 用 `python3`）。`test_flow.sh` 已用 644 桩锁住。
