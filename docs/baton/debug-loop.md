@@ -8,7 +8,7 @@
 - 历史回滚点：`~/debug-loop-snap-20261027/`（入库前的快照；现可直接 `git revert`/`git checkout`）
 - 判据公共段：`scripts/android/_common.sh`（`MIN_DUMP_BYTES` / `SETTLE_MIN_PNG_BYTES` / `SETTLE_FRAME_ALARM` / `ui_has_semantics()`）
 - 被测对象：`scripts/android/settle.sh`、`scripts/android/findtap.sh`
-- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（46 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（146 项）；`scripts/test_all.sh` 串联九项
+- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（90 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（146 项）；`scripts/test_all.sh` 串联九项
 - 文档：`SKILL.md`（371 行）+ `references/{macos-smart,appium-ios-device,maestro-flow-snippets,troubleshooting,autoDebug-task-template}.md`
 
 ## 关键约束
@@ -245,3 +245,26 @@
 - `wda_prepare.sh` 产物目录改为 `debug-info/wda-prebuilt`（`rm -rf build` 不清），`_common.sh` 自动发现按「新路径 → 旧 `build/debug/wda-prebuilt`」回退；`.debug.env` 新增 `IOS_XCTESTRUN` / `IOS_PREBUILT_WDA`（避免把含 UDID 的绝对路径提交进仓库）。
 - `safe_run.sh` 的 `ALLOW_ROOTS` 同时登记 `~/projects` 与 `~/Projects`：匹配器大小写敏感、macOS FS 不敏感 ⇒ 只登记一种会让另一方向恒 rc=2（2026-11-16 事故：16 拒中 13 拒纯属此因）。文档与 README 统一写小写磁盘真名。
 - 回归：`test_appium_host.sh` 70 项（假 `/status` 服务 + PATH 剥离 appium，钉死幂等复用/不误杀/rc 契约）、`test_safe_run.sh` 46 项。提交 `df8fa09`。
+
+## 缓存目录软链 + 沙箱写面（2026-12-01）
+
+- **症状**：`--profile build` 下 Gradle wrapper 建不出 `~/.gradle/wrapper/dists/<dist>.zip.lck`（EPERM），构建在下载/解包阶段被挡死；flutter 工程与第二个工程同时复现 ⇒ **不是工程问题**。
+- **根因**：本机 `~/.gradle`、`~/.pub-cache`、`~/.android` 都是**指向 `/Volumes/<盘>/dev/...` 的软链**。Seatbelt 的 `subpath` 按 **vnode 真实路径**匹配 ⇒ 只放行字面路径 `~/.gradle` 时，写链接路径与写真实路径**同时** EPERM（实测两者都拒；加上真实路径后两者都通）。
+- **修法**：`safe_run.sh` 新增 `emit_write_path()`，缓存/状态目录一律「**字面 + 真实**」双份放行（`-L` 走 `resolve_symlink_chain`，否则 `cd && pwd -P` 把父级软链一起归一）。覆盖面（按 profile）：
+  - 所有 profile：`~/.maestro`、`~/.appium`、`~/Library/Logs/maestro`
+  - `build`：`~/.pub-cache`、`~/.gradle`、`~/.android`（本次新增写面：AGP/adb 首跑会建 `adbkey`、`debug.keystore`、`avd/`）、`~/.dart-tool`、`~/Library/Caches`、`~/Library/Developer`
+  - `ios`：`~/Library/Developer`、`~/Library/Caches/com.apple.dt.Xcode`
+
+  解析失败**不** fail-closed（缓存异常不该让整条构建停摆），但 stderr 留一行「只放行字面路径」。
+- **顺带的结构性收紧**：敏感面 deny 整段从 profile 中段移到**末尾**（`esac` 之后）。原因：`emit_write_path` 会放行软链的**真实路径**，若该真实路径恰好落在凭证子树内，原先「ios 段 allow 在 deny 之后」会让 allow 反盖 deny（review 抓到）；现在 deny 恒为最后一条匹配，与目录布局无关。
+- **deny 也「字面 + 真实」**（同日评估第二轮，实测 POC）：deny 只写字面路径时，若敏感目录**本体是软链**（如 `~/.ssh` → 大盘），直接按真实路径访问就绕过 —— 前提是真实路径落在任一可写白名单内（如 `--project-root /Volumes`，本机 POC 写入成功）。`emit_deny_resolved()` 为每条敏感项补真实路径 deny；实测 deny 打在真实路径上，链接路径与真实路径**两条途径都拒**。回归 **N16-敏感面软链**（真实目标放 `${TMPDIR}`，那里写面恒放行 ⇒ 拒绝只可能来自 deny，负控制无假绿；反证：去掉调用后该用例 2 项红）。
+- **顺序约束由测试钉死**：`test_safe_run.sh` 新增 **N15-敏感面顺序**（第 2 轮 review 建议，第 3 轮扩大到全部 `file-*`）——四个 profile 各验「最后一条 `(allow file-*`（唯一豁免 `.debug.env` 那条）行号 < 首条 `(deny file-` 行号」+「末行以 `(deny file-` 开头」+「含 `~/.ssh` 凭证 deny」。反证过：在 deny 后追加 `allow file-write*` 或 `allow file-read*`，N15 八项全红。
+- **项目内 build/ 软链（同日第三轮，实测）**：`<proj>/build -> /Volumes/...` 时写真实目标 **EPERM**（allow 跟真实路径、真实路径不在 ROOT 内）。修法 `emit_write_path_guarded()`：ROOT 派生的 `build/`、`docs/test/` 也「字面 + 真实」，但真实路径必须仍在 `ALLOW_ROOTS` 内（闸门）；指向 `$HOME` 其它位置只放行字面 + stderr 告警。闸门理由：这两个目录是**项目内可写内容**，无条件跟随等于把写面扩到 `$HOME` 任意位置。回归 **N17-项目build软链**（13 项，白名单内可写 / 白名单外仍拒且告警 / ui 写面未被放宽到项目根本体）。
+  第 4 轮 review 抓到闸门两个洞并已修：① `in_allow_roots` 是**前缀匹配**，白名单**本体**（`/Volumes`、`~/projects`）会过闸 ⇒ 相当于放开整片项目区/全部挂载卷；② 软链目标为 `..` 时 `resolve_symlink_chain` 出口残留 `<dir>/docs/..`，字符串比较绕过了 `$r == $ROOT` ⇒ ui 拿到整个项目根写面。
+  修法：新增 `is_project_root_child()`（拒 `/`、`$HOME`、任何 `ALLOW_ROOTS` **本体**、`$ROOT` 本体）+ `canon_path()`（`..`/`.`/`//`/父级软链全归一，`//X` 额外压成 `/X`）；N17 补「指向 `/Volumes` 本体」「`build -> ..`」两组断言（各 2 项），反证过：把闸门退回 `in_allow_roots` ⇒ 4 项红。
+- **首次 adbkey**：ui profile 不放行 `~/.android` 写 ⇒ 全新 HOME 首次起 adb server 会失败（实测假 HOME：ui EPERM、build OK）。决策：**保持最小写面**，故障表补「先跑一次 --profile build 初始化」。
+- **回归**：新增 `test_safe_run.sh` **N14-缓存软链**（假 HOME + 假软链，现场故意放在 `${TMPROOT}` **之外**，否则被 `$TMPDIR` 写面兜底成假绿）：断言字面+真实两条 allow 都在、经软链真实写得进去、默认 profile 仍拒。反向验证过——把 `emit_write_path` 退回「只放字面路径」，N14 立刻 3 项失败。
+- **坑**：假 HOME 会连带改写 `ALLOW_ROOTS`（`${HOME_DIR}/projects`）⇒ 假 HOME 里也要造 `projects/<proj>` 当项目根，否则整条命令 rc=2 而不是 rc=0/EPERM，容易误判成沙箱故障。
+- ~~**待办**：deny 写字面路径，敏感目录本体是软链时对其真实路径无效~~ ⇒ **已在本节第二轮修复**（见上条「deny 也字面 + 真实」）。剩余边界（未做，属设计取舍）：
+  - 软链敏感目录的**子树内部**再有软链：真实路径 deny 只解析顶层一次，子树内的二次软链仍可能指向白名单内位置；实际场景罕见，且需用户自己布这么深的链。
+  - 假 HOME 场景（`HOME=` 覆盖后 `ALLOW_ROOTS` 跟着变）由 N14/N16 覆盖，仅测试用。

@@ -13,12 +13,22 @@
   | profile | 用途 | 额外放行 |
   |---|---|---|
   | `ui`（默认） | 截图 / dump / 点击 / 日志等日常操作 | 写 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp` |
-  | `build` | `flutter build` / `gradle` / `xcodebuild` | 写整个项目 + 缓存目录（含 `~/.pub-cache`、`~/.gradle`、`~/.dart-tool`、**Flutter SDK 的 `bin/cache`**），**且允许出网**（依赖下载；证书校验放行 trustd 通道） |
+  | `build` | `flutter build` / `gradle` / `xcodebuild` | 写整个项目 + 缓存目录（含 `~/.pub-cache`、`~/.gradle`、`~/.android`、`~/.dart-tool`、**Flutter SDK 的 `bin/cache`**），**且允许出网**（依赖下载；证书校验放行 trustd 通道） |
   | `ios` | `xcrun simctl` / `devicectl` / 模拟器截图 | 补 CoreSimulator / diskimaged 等 mach 通道 |
   | `macos` | `screencapture` / `cliclick` / 智能点击 | 补 WindowServer / CARenderServer / 服务发现通道 |
 
   - **沙箱是唯一执行边界**：写面只到项目 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp`（`--profile build` 才放开整个项目根），
     外加调试工具的缓存目录 `~/.maestro`、`~/.appium`、`~/Library/Logs/maestro`（maestro 解包依赖/写日志锁需要，所有 profile 都有）；
+    ⚠️ 缓存目录被搬到大盘做成软链（如 `~/.gradle` → `/Volumes/<盘>/dev/.gradle`）时，Seatbelt 按**真实路径**匹配 ⇒
+    `safe_run.sh` 对这些目录一律「字面 + 真实」双份放行（漏了真实路径的表现是 Gradle wrapper 连 `<dist>.zip.lck` 都建不出来）；
+    `build` 另放行 `~/.android`（AGP 统计与 adb 首跑的 `adbkey` / `debug.keystore` / `avd/` 需要写）——
+    这是**写面**上的取舍：该目录含设备配对私钥，能改就近于能换钥，但它是构建链的硬依赖且读面本就全局可达。
+    敏感面 deny 整段位于 profile **末尾**，任何 allow（含软链真实路径）都不会盖掉凭证面；
+    deny 本身也对敏感项「字面 + 真实」双份（`emit_deny_resolved`）——敏感目录本体是软链时，按真实路径直写同样被拒。
+    项目内 `build/`、`docs/test/` 若是软链（重目录搬大盘的常见做法），写面跟随真实路径，**但真实路径必须是某个
+    合法项目根的「下辖位置」**（`emit_write_path_guarded` + `is_project_root_child`）：必须落在 `ALLOW_ROOTS` 内，
+    且**不得等于任何条目本体**（`/Volumes`、`~/projects`）、不得等于项目根本体或 `/`、`$HOME`
+    ——否则只放行字面路径并在 stderr 说明（等于本体相当于放开整片项目区/全部挂载卷）。
     `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.netrc`、`~/Library/Keychains` 读写全拒，`~/Library/LaunchAgents*`、登录脚本只拒写；
     `.env` / `.env.local` 等 env 家族在 shell 面也读不到（仅 `.debug.env` 放行）；
     iOS 真机链路已放行 **usbmuxd 本机 unix socket**（`libimobiledevice`：`idevice_id`/`ideviceinfo`/`idevicesyslog`；

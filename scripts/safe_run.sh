@@ -185,6 +185,118 @@ resolve_symlink_chain() {
   printf '%s' "$p"
 }
 
+# 绝对路径规范化：消掉 `..`、`.`、`//` 与父级软链（**不要求目标存在**，只要求父目录存在）。
+# ⚠️ 必须做：`resolve_symlink_chain` 的出口可能残留 `..`（如软链目标是 `..` 时得到 `<dir>/docs/..`），
+#   而字符串比较（闸门、`$r = $p` 去重）会被这种同义异形路径绕过 —— 实测踩过。
+canon_path() {   # $1=绝对路径；成功打印规范化路径
+  local p="${1:-}" d="" b=""
+  case "$p" in /*) ;; *) return 1 ;; esac
+  if [ -d "$p" ]; then
+    # `cd /X && pwd -P` 在 `//X` 这种输入下可能保留双斜杠 ⇒ 统一压成一个（否则字符串比较会漏判本体）
+    ( cd "$p" 2>/dev/null && pwd -P ) | sed 's#^//*#/#' || return 1
+    return 0
+  fi
+  d="$(dirname "$p")"; b="$(basename "$p")"
+  [ -d "$d" ] || return 1
+  d="$(cd "$d" 2>/dev/null && pwd -P)" || return 1
+  case "$d" in
+    /) printf '/%s' "$b" ;;
+    *) printf '%s/%s' "$d" "$b" | sed 's#^//*#/#' ;;
+  esac
+}
+
+# 真实路径（软链解析 + 规范化）。成功：stdout 打印真实路径并 return 0。语义边界（实测）：
+#   · 目标是**尚未创建**的路径（软链指向待建的缓存目录，父目录存在）⇒ 正常返回该路径
+#     ——放行它的意义就是让工具自己把目录建出来；
+#   · 软链成环 / 超过 10 跳 / 父目录也不存在 ⇒ return 1（无输出）。
+real_path_of() {   # $1=绝对路径
+  local p="${1:-}" r=""
+  if [ -L "$p" ]; then
+    r="$(resolve_symlink_chain "$p" 2>/dev/null)" || return 1
+  else
+    r="$p"
+  fi
+  canon_path "$r"
+}
+
+# 写面放行一条目录：**字面路径 + 真实路径**双份。
+# ⚠️ Seatbelt 的 allow 按 vnode 的**真实路径**匹配：`~/.gradle` → `/Volumes/<盘>/dev/.gradle` 时，
+#   只放行字面路径依旧 EPERM（实测：链接路径与真实路径**同时**被拒，见 test N14）。
+#   缓存/状态目录经常被搬到大盘上做软链 ⇒ 统一走本函数，调用方不必关心是否软链。
+# ⚠️ 解析失败（断链 / 成环 / 超过 10 跳）**不** fail-closed：缓存目录异常不该让整条构建停摆，
+#   仍照常放行字面路径，但必须在 stderr 留一行说明（否则现象是「已放行」却仍 EPERM）。
+emit_write_path() {   # $1=绝对路径
+  local p="$1" r=""
+  echo "(allow file-write* (subpath \"$(q "$p")\"))"
+  if ! r="$(real_path_of "$p")"; then
+    if [ -L "$p" ]; then
+      echo "safe_run: 无法解析 '$p' 的真实路径（断链/成环/超过 10 跳）⇒ 只放行字面路径，经软链写入仍会 EPERM" >&2
+    fi
+    return 0   # 不存在又不是软链 ⇒ 只有字面路径有意义
+  fi
+  [ "$r" = "$p" ] || echo "(allow file-write* (subpath \"$(q "$r")\"))"
+  return 0
+}
+
+# ROOT 派生子目录（项目内的 `build/`、`docs/test/`）的写面放行：同样「字面 + 真实」，
+# 但**真实路径必须仍在 ALLOW_ROOTS 内**（即「本来就能被声明成项目根」的位置）。
+# 为什么要闸门：这两个目录是**项目内可写内容**（沙箱里的 agent 自己能造软链），
+#   无条件跟随等于把写面扩到 `$HOME` 任意位置 / `/`；闸门保证跟随的最坏结果也只是
+#   「写到一个本来就能当项目根的目录」，不新增能力。
+# ⚠️ 只放行字面路径时的现象是「构建写在 ROOT 外的软链目标上 ⇒ EPERM」，故必须可观测。
+# 是否只是「某个合法项目根」：必须在 ALLOW_ROOTS 的**下辖位置**，且
+#   · 不等于任何条目本体（`/Volumes`、`~/projects` 本体 ⇒ 等于放开整片项目区 / 全部挂载卷），
+#   · 不等于 `$ROOT` 本体（`build -> ..` ⇒ ui profile 会拿到整个项目根写面，破坏 ui 的收窄意图），
+#   · 不等于 `/` 或 `$HOME`（与 `--project-root` 的校验口径保持对称，见 L117-129）。
+# ⚠️ 与 `in_allow_roots` 的区别：后者做前缀匹配，**本体自身也算命中** ⇒ 不能直接拿来做闸门。
+is_project_root_child() {   # 0=可以（下辖位置）；1=不行
+  local r="$(printf '%s' "$1" | sed 's:/$::')" base
+  case "$r" in "/"|"$HOME_DIR"|"$ROOT") return 1 ;; esac
+  for base in "${ALLOW_ROOTS[@]}"; do
+    [ "$r" = "$(printf '%s' "${base%/}" | sed 's:/$::')" ] && return 1
+  done
+  in_allow_roots "$r"
+}
+
+emit_write_path_guarded() {   # $1=绝对路径
+  local p="$1" r=""
+  echo "(allow file-write* (subpath \"$(q "$p")\"))"
+  if ! r="$(real_path_of "$p")"; then
+    if [ -L "$p" ]; then
+      echo "safe_run: '$p' 是断链/成环软链（或父目录不存在）⇒ 只放行字面路径，经软链写入会 EPERM" >&2
+    fi
+    return 0
+  fi
+  [ "$r" = "$p" ] && return 0
+  if is_project_root_child "$r"; then
+    echo "(allow file-write* (subpath \"$(q "$r")\"))"
+  else
+    echo "safe_run: '$p' 是软链，指向 '$r'（不是某个合法项目根的**下辖位置**：等于白名单本体/项目根本体，或不在允许清单内）⇒ 只放行字面路径，经软链写入会 EPERM" >&2
+  fi
+  return 0
+}
+
+# 敏感面拒写/拒读：字面路径由调用方写，本函数补一条**真实路径** deny。
+# 动机（实测 POC）：deny 只写字面路径时，若敏感目录**本体是软链**（如 `~/.ssh` → 大盘），
+#   直接按真实路径访问就绕过 deny —— 只要该真实路径落在任一可写白名单内（如 `--project-root /Volumes`）。
+#   实测：deny 打在真实路径上，链接路径与真实路径**两条访问途径**都会被拒（见 test N16）。
+# ⚠️ 方向是「多拒」而非「多放」⇒ 解析失败静默跳过（不 fail-closed，不影响正常流程）。
+emit_deny_resolved() {   # $1=绝对路径  $2=SBPL 谓词（如 'file-read* file-write*'）
+  local p="$1" pred="$2" r="" kind="subpath" _patho=0
+  r="$(real_path_of "$p" 2>/dev/null)" || return 0
+  [ "$r" = "$p" ] && return 0
+  # 病态布局（敏感项软链指向 `/` 或 $HOME 的祖先）⇒ deny 会覆盖整盘/整个家目录，沙箱几近不可用。
+  #   方向仍是 fail-closed（照样 emit），但必须可观测，否则只会表现为「莫名全挂」。
+  case "${HOME_DIR}/" in
+    "${r%/}/"*) _patho=1 ;;
+  esac
+  [ "$_patho" -eq 1 ] && \
+    echo "safe_run: 敏感项 '$p' 的真实路径是 '${r}'（\$HOME 的祖先或根）⇒ 该 deny 会波及整片目录，请检查软链布局" >&2
+  [ -d "$r" ] || kind="literal"
+  echo "(deny ${pred} (${kind} \"$(q "$r")\"))"
+  return 0
+}
+
 ROOT_Q="$(q "$ROOT")"
 TMPROOT_Q="$(q "$TMPROOT")"
 HOME_Q="$(q "$HOME_DIR")"
@@ -205,15 +317,28 @@ HOME_Q="$(q "$HOME_DIR")"
   #   usbmuxd 的**本机 unix socket** 通信；不放行时报 `Unable to retrieve device list!`
   #   （实测取证：deny network-outbound /private/var/run/usbmuxd）。只开这一条 socket，不开网络。
   echo '(allow network-outbound (literal "/private/var/run/usbmuxd"))'
-  echo "(allow file-write* (subpath \"${ROOT_Q}/build\") (subpath \"${ROOT_Q}/docs/test\") (subpath \"${TMPROOT_Q}\") (subpath \"/private/tmp\"))"
+  echo "(allow file-write* (subpath \"${TMPROOT_Q}\") (subpath \"/private/tmp\"))"
+  # 项目内的 build/、docs/test/ 可能是指向大盘的软链（重目录搬走的常见做法）⇒ 见函数内闸门说明。
+  emit_write_path_guarded "${ROOT}/build"
+  emit_write_path_guarded "${ROOT}/docs/test"
 
   # 工具缓存（**所有 profile** 都要）：maestro 首次运行会把 applesimutils 等依赖解包到
   #   ~/.maestro/deps 并 chmod ⇒ 不放行则 `maestro hierarchy` 直接抛
   #   `setPosixFilePermissions ... Operation not permitted`；日志锁在 ~/Library/Logs/maestro。
-  echo "(allow file-write* (subpath \"${HOME_Q}/.maestro\") (subpath \"${HOME_Q}/.appium\") (subpath \"${HOME_Q}/Library/Logs/maestro\"))"
+  emit_write_path "${HOME_DIR}/.maestro"
+  emit_write_path "${HOME_DIR}/.appium"
+  emit_write_path "${HOME_DIR}/Library/Logs/maestro"
 
   if [ "$PROFILE_KIND" = "build" ]; then
-    echo "(allow file-write* (subpath \"${ROOT_Q}\") (subpath \"${HOME_Q}/.pub-cache\") (subpath \"${HOME_Q}/.gradle\") (subpath \"${HOME_Q}/Library/Caches\") (subpath \"${HOME_Q}/Library/Developer\"))"
+    echo "(allow file-write* (subpath \"${ROOT_Q}\"))"
+    # 构建缓存/状态目录：这些在开发机上常常是**指向大盘的软链**
+    #   （实测本机 .gradle / .pub-cache / .android → /Volumes/<盘>/dev/...）⇒ 必须双份放行，
+    #   否则 Gradle wrapper 连 `<dist>.zip.lck` 都建不出来，构建在下载/解包阶段就被沙箱挡死。
+    emit_write_path "${HOME_DIR}/.pub-cache"
+    emit_write_path "${HOME_DIR}/.gradle"
+    emit_write_path "${HOME_DIR}/.android"
+    emit_write_path "${HOME_DIR}/Library/Caches"
+    emit_write_path "${HOME_DIR}/Library/Developer"
     # Flutter SDK 缓存（SDK 常装在项目白名单之外，如 /Volumes/<盘>/dev/flutter）：
     #   `flutter` 会在 `<SDK>/bin/cache` 写 engine.stamp / 解包 artifacts，不放行每条命令都
     #   `Operation not permitted`（实测 update_engine_version.sh:71 engine.stamp.tmp）。
@@ -271,7 +396,7 @@ HOME_Q="$(q "$HOME_DIR")"
     fi
     # flutter/dart 工具自身状态目录：telemetry session 会 `setLastModified`
     #   ⇒ 不放行时构建以 `Failed to set file modification time ... .dart-tool/...` 崩掉（rc=255）。
-    echo "(allow file-write* (subpath \"${HOME_Q}/.dart-tool\"))"
+    emit_write_path "${HOME_DIR}/.dart-tool"
     # 拉依赖走 HTTPS：证书链校验要问 trustd（Security.framework）。缺这两条时
     #   `flutter pub get` 报 `CERTIFICATE_VERIFY_FAILED: application verification failure`。
     #   ⚠️ trustd 是沙箱外的证书校验代理（本身会外联 OCSP/CRL）⇒ **不要**把这两条复制到
@@ -279,20 +404,8 @@ HOME_Q="$(q "$HOME_DIR")"
     echo '(allow mach-lookup (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))'
   fi
 
-  # ---- 敏感面：deny 必须写在 allow 之后（Seatbelt = last-match-wins）
-  # 凭证/凭据：读+写都拒（调试链路不需要）
-  # opencode 自身状态：写全拒；auth.json / 会话数据读也拒（防 API key 与其它会话内容外泄）
-  echo "(deny file-write* (subpath \"${HOME_Q}/.config/opencode\") (subpath \"${HOME_Q}/.local/share/opencode\"))"
-  # 持久化点：即使 `--project-root` 指到某个宽目录，也不许改登录脚本 / 开机项
-  echo "(deny file-write* (subpath \"${HOME_Q}/Library/LaunchAgents\") (subpath \"${HOME_Q}/Library/LaunchDaemons\") (literal \"${HOME_Q}/.zshrc\") (literal \"${HOME_Q}/.zprofile\") (literal \"${HOME_Q}/.bashrc\") (literal \"${HOME_Q}/.bash_profile\") (literal \"${HOME_Q}/.profile\"))"
-  # `.env` 家族：shell 面也不许 cat（config 层的 read deny 只管 read 工具）。
-  #   `.debug.env` 是调试常量、无密钥 ⇒ 最后单独放回（顺序 = 覆盖前面两条 deny）。
-  echo "(deny file-read* (regex #\"^.*\\.[Ee][Nn][Vv]$\") (regex #\"^.*\\.[Ee][Nn][Vv]\\.[^/]+$\"))"
-  echo "(allow file-read* (regex #\"^.*\\.debug\\.env$\"))"
-  echo "(deny file-read* (subpath \"${HOME_Q}/.local/share/opencode\") (literal \"${HOME_Q}/.config/opencode/auth.json\"))"
-  # ⚠ 凭证面放在**最后**：上面的 `.debug.env` 通配 allow 会覆盖一切前置 deny，
-  #   故凭证 deny 必须后置，确保 `~/.ssh/x.debug.env` 之类同样被拒。
-  echo "(deny file-read* file-write* (subpath \"${HOME_Q}/.ssh\") (subpath \"${HOME_Q}/.aws\") (subpath \"${HOME_Q}/.gnupg\") (literal \"${HOME_Q}/.netrc\") (subpath \"${HOME_Q}/Library/Keychains\"))"
+  # ---- 敏感面（deny）统一放在 profile **末尾**，见下方 `esac` 之后：Seatbelt = last-match-wins，
+  #   profile 分支里的 allow 一律先落，deny 恒胜 ⇒ 新增一条 allow 不会意外盖掉凭证面。
 
   if [ "$NET_MODE" = "on" ]; then
     echo '(allow network*)'
@@ -330,7 +443,8 @@ HOME_Q="$(q "$HOME_DIR")"
       # maestro 的 iOS 驱动是 `xcodebuild test-without-building` 起的 XCTest runner
       #   ⇒ 必须能写 DerivedData 与 Xcode 缓存，否则驱动**起不来**，JVM 会无限轮询 127.0.0.1:22087
       #   （表现为「无输出挂死」，不是连接被拒那么直白）。
-      echo "(allow file-write* (subpath \"${HOME_Q}/Library/Developer\") (subpath \"${HOME_Q}/Library/Caches/com.apple.dt.Xcode\"))"
+      emit_write_path "${HOME_DIR}/Library/Developer"
+      emit_write_path "${HOME_DIR}/Library/Caches/com.apple.dt.Xcode"
       echo '(allow mach-lookup (global-name "com.apple.CoreSimulator.simdiskimaged"))'
       echo '(allow mach-lookup (global-name "com.apple.CoreSimulator.SimLaunchHost-arm64"))'
       echo '(allow mach-lookup (global-name "com.apple.DiskArbitration.diskarbitrationd"))'
@@ -362,6 +476,43 @@ HOME_Q="$(q "$HOME_DIR")"
       echo '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))'
       ;;
   esac
+
+  # ---- 敏感面（必须整段在**最后**：Seatbelt = last-match-wins）
+  # 为什么放最后：缓存/状态目录可能是指向白名单外的软链，`emit_write_path` 会放行其**真实路径**；
+  #   只要这些 allow 先落、deny 后落，即使真实路径恰好落在敏感子树内也一律被拒（防御纵深，不依赖布局假设）。
+  # 凭证/凭据：读+写都拒（调试链路不需要）
+  # opencode 自身状态：写全拒；auth.json / 会话数据读也拒（防 API key 与其它会话内容外泄）
+  echo "(deny file-write* (subpath \"${HOME_Q}/.config/opencode\") (subpath \"${HOME_Q}/.local/share/opencode\"))"
+  # 持久化点：即使 `--project-root` 指到某个宽目录，也不许改登录脚本 / 开机项
+  echo "(deny file-write* (subpath \"${HOME_Q}/Library/LaunchAgents\") (subpath \"${HOME_Q}/Library/LaunchDaemons\") (literal \"${HOME_Q}/.zshrc\") (literal \"${HOME_Q}/.zprofile\") (literal \"${HOME_Q}/.bashrc\") (literal \"${HOME_Q}/.bash_profile\") (literal \"${HOME_Q}/.profile\"))"
+  # `.env` 家族：shell 面也不许 cat（config 层的 read deny 只管 read 工具）。
+  #   `.debug.env` 是调试常量、无密钥 ⇒ 紧随其后单独放回（顺序 = 覆盖前面两条 deny）。
+  echo "(deny file-read* (regex #\"^.*\\.[Ee][Nn][Vv]$\") (regex #\"^.*\\.[Ee][Nn][Vv]\\.[^/]+$\"))"
+  echo "(allow file-read* (regex #\"^.*\\.debug\\.env$\"))"
+  echo "(deny file-read* (subpath \"${HOME_Q}/.local/share/opencode\") (literal \"${HOME_Q}/.config/opencode/auth.json\"))"
+  # ⚠ 凭证面放在**最最后**：上面的 `.debug.env` 通配 allow 会覆盖一切前置 deny，
+  #   故凭证 deny 必须后置，确保 `~/.ssh/x.debug.env` 之类同样被拒。
+  echo "(deny file-read* file-write* (subpath \"${HOME_Q}/.ssh\") (subpath \"${HOME_Q}/.aws\") (subpath \"${HOME_Q}/.gnupg\") (literal \"${HOME_Q}/.netrc\") (subpath \"${HOME_Q}/Library/Keychains\"))"
+
+  # ---- 以上 deny 都是**字面路径**；若这些路径本体是软链，其真实路径不受保护（实测 POC 可绕过）。
+  #   故对每一项再补一条真实路径 deny（同样在末尾、方向是「多拒」）。见 test N16。
+  # ⚠️ 维护约束：新增敏感项必须**同时**加「字面 deny 行」与本段 `emit_deny_resolved` 调用
+  #   （N15 只能测出顺序，测不出遗漏；两份清单相邻且逐项对应，改一处请扫一眼另一处）。
+  emit_deny_resolved "${HOME_DIR}/.config/opencode"          'file-write*'
+  emit_deny_resolved "${HOME_DIR}/.local/share/opencode"     'file-write*'
+  emit_deny_resolved "${HOME_DIR}/Library/LaunchAgents"      'file-write*'
+  emit_deny_resolved "${HOME_DIR}/Library/LaunchDaemons"     'file-write*'
+  for _df in .zshrc .zprofile .bashrc .bash_profile .profile; do
+    emit_deny_resolved "${HOME_DIR}/${_df}"                  'file-write*'
+  done
+  emit_deny_resolved "${HOME_DIR}/.local/share/opencode"     'file-read*'
+  emit_deny_resolved "${HOME_DIR}/.config/opencode/auth.json" 'file-read*'
+  for _ds in .ssh .aws .gnupg .netrc; do
+    emit_deny_resolved "${HOME_DIR}/${_ds}"                  'file-read* file-write*'
+  done
+  emit_deny_resolved "${HOME_DIR}/Library/Keychains"         'file-read* file-write*'
+  # ⚠ 末行仍须是一条 deny（N15 断言）：上面最后一条是 `~/Library/Keychains`；
+  #   若它本身是软链，真实路径 deny 才会成为末行 —— 两种情形都由 "(deny file-" 开头。
 } > "$PROF"
 
 if [ ! -s "$PROF" ]; then

@@ -20,6 +20,9 @@
 | 构建后找不到 APK | flavor/ABI 命名不同 | 看 `build/debug/.last_android_*` 锁文件；或 `.debug.env` 显式 `ANDROID_APK_PATH` |
 | `gradlew clean` 后 `build/debug` 空了 | 证据已被清 | 之后每次取证都**先** `pull.sh` 外带；主张按「未验证」重报 |
 | 非 Flutter 工程 `install.sh` 报无 APK | 原生工程不自动发现 APK | `.debug.env` 设 `ANDROID_APK_PATH`（或手工写锁文件） |
+| 构建在下载/解包依赖阶段就 `EPERM`（Gradle `*.zip.lck`、pub 缓存、Xcode 缓存） | 缓存目录被搬到大盘做成**软链**，沙箱按真实路径判定（已修：`emit_write_path` 双份放行） | 先看 `safe_run` stderr 是否有「无法解析真实路径」；仍失败则把该目录的真实路径贴出来复核 |
+| 构建写在 `build/` 里却 `EPERM`，且项目 `build/` 是软链 | 软链目标不在允许的项目根清单内（`/Volumes/**`、`$TMPDIR`、`/private/tmp`、`~/projects/**`） | stderr 有「指向 …（不在允许的项目根清单内）」；把 build 移回项目内，或把项目根本身指到大盘目录 |
+| 全新机器首次 `ui` 会话里 adb 起不来 / 报 key 相关错误 | ui profile **不放行** `~/.android` 写（该目录含设备配对私钥） | 先跑一次 `--profile build -- adb start-server` 让 adb 生成 `adbkey`，之后 ui 可正常只读该密钥 |
 
 ## C. UI 定位（Android）
 

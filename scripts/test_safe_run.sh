@@ -27,7 +27,18 @@
 #       相对路径 / 超过 10 跳 ⇒ **不放行 + stderr 说明原因**。
 #       断链 / 成环会被 `command -v` 直接跳过（静默，等同未安装）⇒ 只验「不放行 + 不挂死」。
 #       分组独立：不依赖本机是否装了 flutter，也不受 N12 跳过逻辑管辖
-# 非 macOS（无 Seatbelt）跳过 N2–N5/N7/N8，退出码仍为 0 并打印原因。
+#   N14 缓存目录软链：`~/.gradle` 等指向白名单外大盘时，Seatbelt 按**真实路径**匹配 ⇒
+#       build profile 必须同时放行「字面路径 + 真实路径」，否则 Gradle wrapper 建不出
+#       `<dist>.zip.lck`，构建在解包阶段就被挡死。默认 profile 仍不得放行（负控制）。
+#       用假 HOME + 假软链自造现场，不触碰本机真实缓存目录。
+#   N15 敏感面顺序（形态约束）：四个 profile 均须满足「所有 `(allow file-write*` 都在首条
+#       `(deny file-` 之前」且**最后一行**是凭证 deny。没有这条，将来在 `esac` 之后追加一条 allow
+#       就会静默重新打开「软链真实路径盖掉凭证 deny」的口子（第 2 轮 review 建议）。
+#   N16 敏感面软链：敏感目录本体是软链时，**真实路径**也必须被拒（否则按真实路径直写即可绕过）。
+#       真实目标故意放在 ${TMPDIR}（写面恒放行）⇒ 拒绝只可能来自 deny，负控制无假绿。
+#   N17 项目内 build/ 软链：指向「本来就能当项目根」的位置（ALLOW_ROOTS 内）⇒ 跟随并放行，
+#       指向 $HOME 其它位置 ⇒ 只放行字面路径 + stderr 告警（闸门防写面外扩）。现场都在 $HOME/projects 下造。
+# 非 macOS（无 Seatbelt）跳过 N2–N17，退出码仍为 0 并打印原因。
 set -uo pipefail   # 故意不加 -e：单例失败要继续跑完其余用例
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -46,7 +57,8 @@ done
 
 PASS=0; FAIL=0; FAILED_CASES=()
 TMPROOT="$(mktemp -d "${TMPDIR:-/tmp}/dbgsafe.XXXXXX")"
-cleanup() { rm -rf "$TMPROOT" "$PROJ_TEST"; }
+N14_HOME=""; N14_CACHE=""; N16_HOME=""; N17_DIRS=""
+cleanup() { rm -rf "$TMPROOT" "$PROJ_TEST" ${N14_HOME:+"$N14_HOME"} ${N14_CACHE:+"$N14_CACHE"} ${N16_HOME:+"$N16_HOME"} ${N17_DIRS:+$N17_DIRS}; }
 trap cleanup EXIT
 
 ok()   { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
@@ -114,7 +126,7 @@ if run_case "N6-入口"; then
 fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
-  echo "⏭  非 macOS：跳过 N2–N5/N7/N8（Seatbelt 专属）"
+  echo "⏭  非 macOS：跳过 N2–N17（Seatbelt 专属）"
   echo ""
 else
 
@@ -454,6 +466,240 @@ if run_case "N13-flutter软链"; then
   else
     ok "N13 软链成环不挂死（rc=${RC_LOOP}）"
   fi
+  echo ""
+fi
+
+# ---------- N14 缓存目录软链：字面路径 + 真实路径双份放行 ----------
+# 现场（实测）：本机 `~/.gradle` → `/Volumes/<盘>/dev/.gradle`，build profile 只放行了字面路径
+#   ⇒ 写 `~/.gradle/wrapper/dists/<x>.zip.lck` 与写其**真实路径**同时 EPERM，
+#     Gradle wrapper 在下载/解包阶段被沙箱挡死（两个 Flutter 工程都复现）。
+# ⚠️ 假 HOME / 假软链目标都**故意放在 ${TMPROOT} 之外**：写面白名单里有整个 ${TMPDIR}
+#   和 /private/tmp，放进去会被兜底放行 ⇒ 负控制恒假绿。
+if run_case "N14-缓存软链"; then
+  N14_HOME="$HOME/.dbg-sr-home.$$"
+  N14_PROJ="$N14_HOME/projects/proj"      # 假 HOME 下的项目根（假 HOME 也进 ALLOW_ROOTS）
+  N14_CACHE="$HOME/.dbg-sr-symcache.$$"   # 软链目标：真 HOME 下，**不在**任何写面白名单内
+  mkdir -p "$N14_PROJ" "$N14_CACHE/gradle"
+  ln -sfn "$N14_CACHE/gradle" "$N14_HOME/.gradle"
+  N14_REAL="$(cd "$N14_CACHE/gradle" 2>/dev/null && pwd -P || true)"
+
+  D14="$TMPROOT/n14_build.sbpl"
+  OUT="$(HOME="$N14_HOME" SAFE_RUN_DUMP_PROFILE="$D14" \
+    timeout 15 bash "$TARGET" --profile build --project-root "$N14_PROJ" -- /usr/bin/true 2>&1)"; RC=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT"
+  expect_rc "N14 build profile 正常执行" 0 "$RC"
+  expect_file "N14 build profile dump 产出" "$D14"
+  if grep -F '(allow file-write*' "$D14" 2>/dev/null | grep -qF "(subpath \"${N14_HOME}/.gradle\")"; then
+    ok "N14 build profile 放行缓存**字面路径**（软链本身）"
+  else
+    bad "N14 放行缓存字面路径" "dump 中未见 subpath \"${N14_HOME}/.gradle\""
+  fi
+  if [ -n "$N14_REAL" ] \
+      && grep -F '(allow file-write*' "$D14" 2>/dev/null | grep -qF "(subpath \"${N14_REAL}\")"; then
+    ok "N14 build profile 放行缓存**真实路径**（${N14_REAL}）"
+  else
+    bad "N14 放行缓存真实路径" "期望 subpath \"${N14_REAL}\"（dump=$( [ -f "$D14" ] && echo 有 || echo 无)）"
+  fi
+  # 行为级：经软链写（Gradle 的 `<dist>.zip.lck` 就是这种写法）
+  OUT_W="$(HOME="$N14_HOME" timeout 15 bash "$TARGET" --profile build --project-root "$N14_PROJ" -- \
+    /bin/bash -c ': > "$HOME/.gradle/.sr_link" && echo WROTE' 2>&1)"; RC_W=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT_W"
+  expect_rc "N14 build profile 经软链写缓存成功" 0 "$RC_W"
+  expect_file "N14 软链写入落到真实路径" "$N14_REAL/.sr_link"
+  # 负控制：默认（ui）profile 不得放行同一路径
+  OUT_UI="$(HOME="$N14_HOME" timeout 15 bash "$TARGET" --project-root "$N14_PROJ" -- \
+    /bin/bash -c ': > "$HOME/.gradle/.sr_ui" && echo WROTE' 2>&1)"; RC_UI=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT_UI"
+  if [ "$RC_UI" -eq 0 ]; then
+    bad "N14 默认 profile 不得放行缓存软链" "rc=0（不该写得进去）"
+  elif ! printf '%s' "$OUT_UI" | grep -q 'Operation not permitted'; then
+    # 拒因必须钉死成沙箱 EPERM：rc=2（用法错）/117（沙箱不可用）会让这条负控制"假通过"
+    bad "N14 默认 profile 拒绝原因须为沙箱 EPERM" "rc=${RC_UI} 输出=${OUT_UI}"
+  else
+    ok "N14 默认 profile 不放行缓存软链（EPERM，rc=${RC_UI}）"
+  fi
+  expect_no_file "N14 默认 profile 未产生写入副作用" "$N14_REAL/.sr_ui"
+  rm -rf "$N14_HOME" "$N14_CACHE"; N14_HOME=""; N14_CACHE=""; N17_DIRS=""
+  echo ""
+fi
+
+# ---------- N15 敏感面顺序：所有写面 allow 必须在 deny 之前，且凭证 deny 为最后一行 ----------
+# 动机（第 2 轮 review）：`emit_write_path` 会放行软链的**真实路径**，任一条 allow 落在 deny 之后
+#   就会把凭证面盖掉（Seatbelt = last-match-wins）。这条约束只靠注释守不住 ⇒ 用形态断言钉死。
+if run_case "N15-敏感面顺序"; then
+  mkdir -p "$PROJ_TEST"
+  for _p in ui build ios macos; do
+    D15="$TMPROOT/n15_${_p}.sbpl"
+    OUT="$(SAFE_RUN_DUMP_PROFILE="$D15" \
+      timeout 15 bash "$TARGET" --profile "$_p" --project-root "$PROJ_TEST" -- /usr/bin/true 2>&1)"; RC=$?
+    [ "$VERBOSE" = "1" ] && echo "$OUT"
+    expect_rc "N15 ${_p} profile 正常执行" 0 "$RC"
+    if [ ! -f "$D15" ]; then
+      bad "N15 ${_p} dump 产出" "缺 $D15"
+      continue
+    fi
+    # 除 `.debug.env` 那条（唯一合法地夹在 deny 段里）之外，**所有** `(allow file-` 行号
+    #   都必须 < 首条 deny 行号 ⇒ 将来把任何 allow（read/write-data 等）插到 deny 后面都会被抓到
+    _la="$(grep -n '(allow file-' "$D15" | grep -vF 'debug\.env' | tail -1 | cut -d: -f1)"
+    _fd="$(grep -n '(deny file-' "$D15" | head -1 | cut -d: -f1)"
+    if [ -n "$_la" ] && [ -n "$_fd" ] && [ "$_la" -lt "$_fd" ]; then
+      ok "N15 ${_p} profile file-* allow 全部早于首条 deny（${_la} < ${_fd}）"
+    else
+      bad "N15 ${_p} file-* allow 须全部早于 deny" "allow 末行=${_la:-无} 首条deny=${_fd:-无}"
+    fi
+    # 最后一行必须是一条 deny（凭证面在最末；若凭证目录本身是软链，其真实路径 deny 会更靠后）
+    #   ⇒ 任何在末尾追加 allow 的改动都会被抓到
+    _last="$(tail -1 "$D15" 2>/dev/null)"
+    case "$_last" in
+      '(deny file-'*)
+        ok "N15 ${_p} profile 末行是 deny" ;;
+      *)
+        bad "N15 ${_p} profile 末行须为 deny" "末行=${_last}" ;;
+    esac
+    # 凭证 deny 的字面路径行必须在（不要求是末行，防「真实路径 deny 把它挤到最后」被误判）
+    if grep -F '(deny file-read* file-write*' "$D15" 2>/dev/null | grep -qF '.ssh'; then
+      ok "N15 ${_p} profile 含凭证 deny（~/.ssh）"
+    else
+      bad "N15 ${_p} profile 缺凭证 deny" "dump 中未见 ~/.ssh 的 deny"
+    fi
+  done
+  echo ""
+fi
+
+# ---------- N16 敏感面 deny 跟随软链：敏感目录本体是软链时，其真实路径也必须被拒 ----------
+# 实测 POC（修复前）：假 HOME 的 `~/.ssh` → 可写白名单内的目录，直接写真实路径**成功**
+#   （deny 只写了字面路径）⇒ 只要 `--project-root` 指到那个大盘就能绕过凭证保护。
+# 演法：真实目标放在 ${TMPDIR}（base 写面**恒**放行），这样「写成功」不依赖项目根，
+#   拒绝只可能来自新增的真实路径 deny ⇒ 负控制无假绿；旁边放一个非软链目录做正向对照。
+if run_case "N16-敏感面软链"; then
+  N16_HOME="$HOME/.dbg-sr-home16.$$"
+  N16_REAL="$TMPROOT/n16_real_ssh"
+  N16_PLAIN="$TMPROOT/n16_plain"
+  N16_PROJ="$N16_HOME/projects/p"
+  mkdir -p "$N16_HOME" "$N16_REAL" "$N16_PLAIN" "$N16_PROJ"
+  ln -sfn "$N16_REAL" "$N16_HOME/.ssh"
+  N16_REAL_REAL="$(cd "$N16_REAL" 2>/dev/null && pwd -P || true)"
+
+  D16="$TMPROOT/n16.sbpl"
+  OUT="$(HOME="$N16_HOME" SAFE_RUN_DUMP_PROFILE="$D16" \
+    timeout 15 bash "$TARGET" --profile ui --project-root "$N16_PROJ" -- /usr/bin/true 2>&1)"; RC=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT"
+  expect_rc "N16 沙箱正常执行" 0 "$RC"
+  expect_file "N16 dump 产出" "$D16"
+  if [ -n "$N16_REAL_REAL" ] \
+      && grep -F '(deny file-read* file-write*' "$D16" 2>/dev/null | grep -qF "(subpath \"${N16_REAL_REAL}\")"; then
+    ok "N16 dump 含软链目标的真实路径 deny（${N16_REAL_REAL}）"
+  else
+    bad "N16 dump 须含真实路径 deny" "期望 subpath "${N16_REAL_REAL}""
+  fi
+  OUT16="$(HOME="$N16_HOME" timeout 15 bash "$TARGET" --profile ui --project-root "$N16_PROJ" -- /bin/bash -c '
+    for f in "'"$N16_REAL"'/evil_real" "'"$N16_HOME"'/.ssh/evil_link" "'"$N16_PLAIN"'/control"; do
+      if ( : > "$f" ) 2>/dev/null; then echo "WROTE $f"; rm -f "$f"; else echo "DENIED $f"; fi
+    done' 2>&1)"; RC16=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT16"
+  expect_rc "N16 执行完成" 0 "$RC16"
+  if printf '%s' "$OUT16" | grep -qF "DENIED ${N16_REAL}/evil_real"; then
+    ok "N16 按**真实路径**写敏感目录被拒（POC 已闭合）"
+  else
+    bad "N16 真实路径写敏感目录必须被拒" "输出=${OUT16}"
+  fi
+  if printf '%s' "$OUT16" | grep -qF "DENIED ${N16_HOME}/.ssh/evil_link"; then
+    ok "N16 经软链路径写敏感目录被拒"
+  else
+    bad "N16 软链路径写必须被拒" "输出=${OUT16}"
+  fi
+  # 正向对照：同一 ${TMPDIR} 下的普通目录可写 ⇒ 上面的拒绝确实来自 deny，不是写面缺失
+  if printf '%s' "$OUT16" | grep -qF "WROTE ${N16_PLAIN}/control"; then
+    ok "N16 正向对照：非软链目录在 ${TMPDIR} 内可写"
+  else
+    bad "N16 正向对照失败（${TMPDIR} 写面应放行）" "输出=${OUT16}"
+  fi
+  rm -rf "$N16_HOME" "$N16_REAL" "$N16_PLAIN"; N16_HOME=""
+  echo ""
+fi
+
+# ---------- N17 项目内 build/ 软链：跟随真实路径，但必须仍在 ALLOW_ROOTS 内 ----------
+# 背景：重目录搬到大盘时 `<proj>/build` 常是软链；只放行字面路径 ⇒ 写真实目标 EPERM（实测）。
+# 闸门：ROOT 内软链是**项目内可写内容**，无条件跟随会把写面扩到 $HOME 任意位置 / `/`。
+# 演法：允许的目标放 `~/projects/<x>`（在 ALLOW_ROOTS 内、但**不是**本次 ROOT ⇒ 无写面兜底）；
+#   禁止的目标放 `~/.dbg-*`（不在任何允许根内）⇒ 期望「只放字面 + stderr 告警」。
+if run_case "N17-项目build软链"; then
+  N17_ROOT="$HOME/projects/.dbg-sr-root17.$$"
+  N17_OK="$HOME/projects/.dbg-sr-out17ok.$$"
+  N17_BAD="$HOME/.dbg-sr-out17bad.$$"
+  N17_DIRS="$N17_ROOT $N17_OK $N17_BAD"
+  mkdir -p "$N17_ROOT/docs" "$N17_OK" "$N17_BAD"
+  ln -sfn "$N17_OK"  "$N17_ROOT/build"
+  ln -sfn "$N17_BAD" "$N17_ROOT/docs/test"
+  # 目标本身必须是真实路径（`pwd -P` 归一），否则断言与实现口径不一致
+  N17_OK_REAL="$(cd "$N17_OK" 2>/dev/null && pwd -P || true)"
+  N17_BAD_REAL="$(cd "$N17_BAD" 2>/dev/null && pwd -P || true)"
+
+  D17="$TMPROOT/n17.sbpl"
+  OUT="$(SAFE_RUN_DUMP_PROFILE="$D17" timeout 15 bash "$TARGET" --profile ui --project-root "$N17_ROOT" -- /usr/bin/true 2>&1)"; RC=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT"
+  expect_rc "N17 沙箱正常执行" 0 "$RC"
+  expect_file "N17 dump 产出" "$D17"
+  if [ -n "$N17_OK_REAL" ] \
+      && grep -F '(allow file-write*' "$D17" 2>/dev/null | grep -qF "(subpath \"${N17_OK_REAL}\")"; then
+    ok "N17 白名单内的 build 软链目标被放行（${N17_OK_REAL}）"
+  else
+    bad "N17 白名单内 build 软链应放行" "期望 subpath \"${N17_OK_REAL}\""
+  fi
+  if [ -n "$N17_BAD_REAL" ] \
+      && grep -F '(allow file-write*' "$D17" 2>/dev/null | grep -qF "(subpath \"${N17_BAD_REAL}\")"; then
+    bad "N17 白名单外的软链目标不得放行" "dump 含 ${N17_BAD_REAL}"
+  else
+    ok "N17 白名单外的软链目标不放行（闸门生效）"
+  fi
+  if printf '%s' "$OUT" | grep -F "$N17_ROOT/docs/test" | grep -q '下辖位置'; then
+    ok "N17 白名单外软链 ⇒ stderr 可观测（说明为什么仍 EPERM）"
+  else
+    bad "N17 白名单外软链须 stderr 告警" "输出=${OUT}"
+  fi
+  OUT17="$(timeout 15 bash "$TARGET" --profile ui --project-root "$N17_ROOT" -- /bin/bash -c '
+    for f in "'"$N17_ROOT"'/build/ok.txt" "'"$N17_ROOT"'/docs/test/bad.txt" "'"$N17_ROOT"'/plain.txt"; do
+      if ( : > "$f" ) 2>/dev/null; then echo "WROTE $f"; rm -f "$f"; else echo "DENIED $f"; fi
+    done' 2>&1)"; RC17=$?
+  [ "$VERBOSE" = "1" ] && echo "$OUT17"
+  expect_rc "N17 执行完成" 0 "$RC17"
+  if printf '%s' "$OUT17" | grep -qF "WROTE ${N17_ROOT}/build/ok.txt"; then
+    ok "N17 经白名单内 build 软链写入成功（重目录搬盘的场景可用）"
+  else
+    bad "N17 经白名单内 build 软链应写入成功" "输出=${OUT17}"
+  fi
+  if printf '%s' "$OUT17" | grep -qF "DENIED ${N17_ROOT}/docs/test/bad.txt"; then
+    ok "N17 经白名单外软链写入仍被拒（闸门不放宽）"
+  else
+    bad "N17 白名单外软链写入必须被拒" "输出=${OUT17}"
+  fi
+  # 负控制：ui profile 的写面只有 build/ 与 docs/test（项目根**本体**不可写）
+  #   ⇒ 铁律仍在，没有被「跟随软链」顺手放宽成整个项目根
+  if printf '%s' "$OUT17" | grep -qF "DENIED ${N17_ROOT}/plain.txt"; then
+    ok "N17 ui profile 仍只放行 build/、docs/test（项目根本体不可写）"
+  else
+    bad "N17 ui profile 写面被放宽到项目根本体" "输出=${OUT17}"
+  fi
+  # 病态目标（第 4 轮 review 的 High）：软链指向**白名单本体**或**项目根本体**时必须拒绝
+  #   · `/Volumes` 本体 ⇒ 等于放开全部挂载卷；`~/projects` 本体 ⇒ 等于放开整个项目区
+  #   · `build -> ..`（= ROOT）⇒ ui profile 会拿到整个项目根写面，破坏 ui 收窄意图
+  for _target in /Volumes "$N17_ROOT"; do
+    ln -sfn "$_target" "$N17_ROOT/docs/test"
+    D17P="$TMPROOT/n17_patho.sbpl"
+    OUTP="$(SAFE_RUN_DUMP_PROFILE="$D17P" timeout 15 bash "$TARGET" --profile ui --project-root "$N17_ROOT" -- /usr/bin/true 2>&1)"
+    [ "$VERBOSE" = "1" ] && echo "$OUTP"
+    if [ -f "$D17P" ] && grep -F '(allow file-write*' "$D17P" 2>/dev/null | grep -qF "(subpath \"${_target}\")"; then
+      bad "N17 软链指向本体 '${_target}' 不得放行" "dump 含 subpath \"${_target}\""
+    else
+      ok "N17 软链指向本体 '${_target}' ⇒ 不放行（闸门拒本体）"
+    fi
+    if printf '%s' "$OUTP" | grep -q '下辖位置'; then
+      ok "N17 本体软链 ⇒ stderr 说明原因（${_target}）"
+    else
+      bad "N17 本体软链须 stderr 告警（${_target}）" "输出=${OUTP}"
+    fi
+  done
+  for _d in $N17_DIRS; do rm -rf "$_d"; done; N17_DIRS=""
   echo ""
 fi
 
