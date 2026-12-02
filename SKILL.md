@@ -244,33 +244,14 @@ bash <S>/scripts/bg.sh kill <job_id>                     # 终止仍在跑的 jo
 
 ## 修改脚本前必读
 
-**改动 `scripts/bg.sh` 或 `scripts/test_bg.sh` 后，必须先跑完整回归**（全量用例，实测约 33s；新增 kill 用例已并入）：
+改 `scripts/**/*.sh`（尤其 `bg.sh` / `test_bg.sh`）前先读 `references/script-maintenance.md`：回归怎么跑、钩子的覆盖边界、新增脚本为何无需登记。两条硬约束（有回归守卫）：
 
-```bash
-bash <S>/scripts/test_bg.sh          # 全量
-bash <S>/scripts/test_bg.sh -f 静态  # 仅语法+编码（<1s）
-bash <S>/scripts/test_bg.sh -f clamp # 只跑某组
-```
-
-**若**本 skill 位于 git 仓库内且仓库有 `hooks/pre-commit`（新 clone/换机后需一次性 `git config core.hooksPath hooks` + `chmod +x hooks/pre-commit`），则提交时自动跑**静态组**（快）。⚠️ 当前机器上 `~/.config/opencode` **不是 git 仓库、也没有 `hooks/` 目录** ⇒ 只能手动跑全量（见上）。即便钩子存在，它也**只覆盖静态组**：退出码契约、参数守卫、clamp、detach 等行为回归**必须手动跑**；另外 `git merge`/`rebase`/`cherry-pick`/`am` **不经过**钩子（`git commit --amend` 会经过），这些场景需自行跑全量。
-
-> 新增脚本**无需手工登记**：钩子按 `scripts/*.sh` 后缀匹配、静态组按目录递归收集，均自动覆盖（改脚本即触发静态校验）。
-
-写脚本时的两条硬约束（均有回归守卫）：
 - 变量后紧跟中文/全角标点时必须写 `${VAR}` —— macOS bash 3.2 在 UTF-8 locale 下会把全角字符并入变量名（`$VAR（` 被解析成变量 `VAR（…`）
 - `usage()` 按内容边界（首个非注释行）截取头部，**禁止硬编码行号**（头部增删注释会泄漏代码行）
 
-> 设计来源与取舍（哪些做法借鉴自 agent-device / MobileBuildMCP / ship-mobile-app，哪些明确不采纳）见
-> `references/upstream-references.md` —— 再次调研前先读它，避免重复评估同一来源。
-
 ## 模拟器 vs 真机
 
-| 维度 | 模拟器 | 真机 |
-|---|---|---|
-| 速度 | **快**（启动快，CPU/GPU 模拟开销小） | 慢（设备性能、安装延迟） |
-| Agent 操作稳定性 | **稳定**：分辨率固定（如 Pixel 5 / iPhone 15），无物理按键干扰 | 受分辨率、刷新率、权限弹窗影响 |
-| UI 元素定位 | **predictable**：Flutter 语义标签在模拟器上识别率高 | 可能因渲染差异或 Native 权限弹窗失败 |
-| 日志/截图 | **纯净**：无额外弹窗，`logcat`/`screencapture` 直接 | 可能需权限确认、弹窗遮挡 |
+对比表（速度 / 操作稳定性 / 元素定位 / 日志截图）见 `references/platform-extra.md` §模拟器 vs 真机。
 
 **建议**：日常调试 + agent 自动化优先模拟器；真机仅用于最终回归验证、性能/功能实测。
 
@@ -280,54 +261,26 @@ bash <S>/scripts/test_bg.sh -f clamp # 只跑某组
 
 **固定设备**：团队统一一个型号（如 Pixel 5 / iPhone 15），永久使用该 UDID/avd，避免每次换设备重新定位坐标。
 
-## Android 命令表（<S>/scripts/android/）
+## Android 命令（<S>/scripts/android/）
 
-| 命令 | 说明 |
-|---|---|
-| `build.sh [flutter build 参数]` | 构建 APK（透传，如 `--flavor dev --split-per-abi`；**未指定模式则补 `--debug`**；耗时可能 >2 分钟，设长超时） |
-| `install.sh` | 安装 APK 到设备 |
-| `run.sh` | 冷启动（force-stop → install → am start） |
-| `logs.sh [行数] [关键词]` | logcat 按 PID 抓取 + 异常摘要，默认 200 行 |
-| `logwatch.sh <签名> [超时秒] [间隔秒]` | **等**指定日志签名出现（动态跟随 PID，App 重启不僵死）。超时秒 ≤100（更长等待用 `bg.sh` 包装本脚本）；退出码：命中 `0` / 超时未命中 `1` / 用法错 `2` / 环境问题 `3`（无设备、非项目根、App 全程未启动） |
-| `logclear.sh` | 清空 logcat 缓冲（复现前用） |
-| `shot.sh` | 截图到 build/debug/screen.png（默认**只报路径**；确需 `Read` 须按「页面观测阶梯」L2 白名单写明理由） |
-| `pull.sh <设备侧路径> [本地名]` | 把设备上的文件拉到 build/debug/（自带 `mkdir -p` ⇒ **subagent 档没有 `mkdir` 权限时的落点载体**） |
-| `ui.sh` | uiautomator 元素清单（**Flutter 未暴露语义树**时为空，属正常；但空清单也可能是解析失败 ⇒ 拿 `共 N 个可点击节点` 与 `count` 交叉核对） |
-| `tap.sh x y` 或 `--text 关键词` | 点击；危险按钮必须先 shot 确认页面。关键词为**字面包含（忽略大小写）、非正则**（故 `[`/`.`/`\|` 等按普通字符处理）。`--text` 三失败态**均为 `rc=1`**、靠消息区分：`❌ 无法获取 UI（ui.sh rc=N）`＋ui.sh 输出末 5 行（dump 级失败）／`❌ 页面无可点击节点（ui.sh rc=0 / TSV 0 行）`＋透传 `共 N 个可点击节点`（N>0 ⇒ 有节点但被 text/desc 过滤）／`❌ 未找到…`＋`💡 可用元素` 候选清单。另：label 本身含 `|` 时**显示**会被截断（`cut -d'|' -f1`；坐标仍取末两列、不受影响）—— 现状特征化，组 15.25–15.27 钉死（15.26 直断坐标仍取末两列） |
-| `swipe.sh x1 y1 x2 y2 [ms]` | 滑动 |
-| `settle.sh [--mode auto\|ui\|screen] [--timeout 25] [--interval 0.4] [--keep]` | **等 UI 静止**。默认 `--mode auto`：语义树可用则比两帧 `uiautomator dump`，**语义树无内容（0 个 text/desc 节点）或 dump 连续失败/持续不完整时自动降级整屏像素**（`screencap -p` 比对）。滑动/点击后**先 settle 再 `shot.sh`/`ui.sh`**，避免把动画中间帧当「页面错乱」。退出码：`0`=已静止（输出必带 `判据=ui\|screen`）/ `1`=超时未静止（⚠️ 文案 + 替代手段，不是异常）/ `2`=用法错 / `3`=**判定不可信**（仅 `--mode ui`：语义树无内容、dump 持续失败或不完整；本 3 ≠ `bg.sh` 的 3=LOST）。失败默认保留两帧在 `build/debug/.settle_*`，`--keep` 时成功也保留；screen 阶段一帧都取不到时终报「整屏截图始终不可用」（不谎报「未静止」） |
-| `findtap.sh <关键词> [--max 6] [--dir down\|up] [--wait 0.4]` | **滑动查找并点击**（等价 `scroll --until`）：目标不在当前屏时自动滚动，省掉「滑一次、dump 一次」的手工循环。匹配语义与 `tap.sh --text` 一致（字面包含、忽略大小写、非正则）；命中的文本节点非 `clickable` 时按节点中心坐标兜底并**在输出中注明**。**语义树无内容时首轮立即失败**（不白滑 `--max` 屏）并给 Maestro → Vision → 坐标三级降级路径。退出码：`0`=命中并点击 / `1`=`--max` 次后仍未命中**或语义树无内容** / `2`=用法错 |
-| `input.sh (--field <关键词> \| --id <元素id> \| --editable-index N) (--text <值>\|--text-from [文件]\|--text-stdin) [--account NAME] [--key NAME] [--mask] [--append] [--clear-only] [--index N] [--max-retry 1] [--slow] [--one-key] [--no-probe] [--dry-run]` | **输入框闭环**：定位（`--field` 匹配 text/id 子串；`--id` 只匹配 id 字段；`--editable-index N` 按「页面上第 N 个可编辑框」定位——用于**既无 text 也无 id** 的输入框，Flutter/Compose 常见，2026-11-12 真机实测）→ **焦点自检**（`dumpsys input_method` 的 `mInputShown=false` ⇒ rc=7 且**未删未输**，防 DEL 落到别的框；该字段在部分 ROM 缺失时只告警）→ **清空**（`MOVE_END` + `KEYCODE_DEL`×(len+3)，`--one-key` 逐发兼容老 ROM）→ 分段输入（≤20 字符/段，`--slow` 段间隔 0.6 s）→ **读回校验**（按 `bounds` 精确定位；漂移时退「可编辑框序号 / 关键词 + 仅可编辑节点 + 同 id/total」复定位；拿不到唯一可编辑节点就按读回失败处理；校验阶段语义树重取一次仍空 ⇒ rc=4，不混成 rc=6）→ 不符重试一次（重试前重新定位并复检焦点；⚠️ `--append` 不自动重试——重试会清空旧内容，把追加变替换）。`--text-from` 缺省读项目根 `.debug-login.secret`（`init.sh` 生成、0600、已入 `.gitignore`），掩码/凭据来源输出恒 `****`；多账号用 `--account <组名>` 取 `[acct:<组名>]` 组内 `--key`（缺省 `ACCOUNT`），组/角色不存在、配 `--text`/stdin 均 rc=2（错误信息列出可用组/角色，不含值）；校验用快照写临时文件、退出即删。⚠️ `adb input text` **只支持 ASCII**（中文/emoji ⇒ rc=8 改走 Maestro `eraseText`+`inputText`）；字面 `%s` 会被当空格（框架限制）。退出码：`0` 通过 / `1` 未找到（附候选）/ `2` 用法或凭据权限错 / `3` 环境不可用 / `4` 语义树为空 / `5` 清空失败（`--clear-only` 读回非空时先做**占位符哨兵探测**：空框的 hint 会被语义树当成 text，2026-11-12 实测；探测会向框内输入 1 个字符再删掉，有副作用时用 `--no-probe` 关闭） / `6` 读回不符 / `7` 派发失败或**点击未获焦点（未做任何删除/输入）** / `8` 含非 ASCII |
+命令表（每个脚本的参数、退出码、判据）见 `references/commands-detail.md`。四条高频约束：
+
+- `build.sh` 未指定模式会补 `--debug`；`run.sh` = force-stop → install → am start（**安装耗时不稳，走 `bg.sh`**）
+- 等日志签名用 `logwatch.sh <签名> [超时≤100s]`（更长用 `bg.sh` 包装；rc 0/1/2/3），**不要**手拼 `adb logcat --pid=$PID` 轮询
+- `tap.sh --text` 是**字面包含（非正则）**，三失败态均 `rc=1`、靠消息区分；目标不在当前屏用 `findtap.sh` 自动滚动查找
+- `input.sh` = 定位 → 焦点自检 → 清空 → 分段输入 → 读回校验；`adb input text` **只支持 ASCII**（中文/emoji 走 Maestro）
 
 ## Maestro 命令（<S>/scripts/maestro/ — Android / iOS 模拟器）
 
-> ⚠️ **沙箱内 iOS 模拟器不可用**：`safe_run.sh` 下这些脚本会直接 rc=3（XCUITest 驱动在嵌套沙箱内不可靠）。
-> 降级用 `shot.sh` + `logs.sh`；iOS 真机走 `appium/`。详见「权限纪律」。
+命令表、可选参数与完整边界见 `references/maestro-flow-snippets.md`（含可复制 YAML）。执行前必记三条：
 
-**无障碍语义定位，无需坐标**；同一 YAML 跨 Android/iOS。前置：`brew tap mobile-dev-inc/tap && brew install --formula mobile-dev-inc/tap/maestro`。
-
-| 命令 | 说明 |
-|---|---|
-| `tap.sh "<文本>"` | 点击可见文本（首选；自动注入 appId） |
-| `tap.sh "<id>" --id` | 按 Semantics identifier / 资源 ID 点击 |
-| `tap.sh "<文本>" --index 2` | 多个匹配时取第 N 个（1-based） |
-| `assert.sh "<文本>"` | 断言可见（退出码 0=通过，非 0=失败/错误） |
-| `assert.sh "<文本>" --not-visible` | 断言不可见 |
-| `flow.sh <flow.yaml>` | 执行任意 Maestro 流程（整流程一次调用，避免逐击开销） |
-
-通用可选参数：`--platform android|ios`（缺省自动判定）、`--device <id>`、`--app-id <id>`。
-
-**前提与边界**：
-- Maestro 依赖 Flutter **Semantics Tree**：含文本控件（`Text`/`TextField`）隐式可定位；**无文本控件（Icon/图片按钮/纯 Container）须 App 侧包 `Semantics(label:/identifier:)`**（`identifier` 需 Flutter ≥ 3.19）
-- 仅支持 **iOS 模拟器**（不支持 iOS 真机）；**不支持 Flutter Desktop**
-- 不自动 `launchApp`（保持调用前页面状态）；冷启动请先跑平台 `run.sh`
-- **真机/冷启动慢**：Maestro 为 JVM 进程，真机首次运行含驱动握手，单次成功也可能 60~180s。**首选用 `bg.sh` 后台模式包装执行**（见下节），可彻底绕开 120s 前台超时；确需前台直调时才把工具超时设 **≥180s**。若日志停在 `Selected device … port …` 之后无输出，多为被外层超时杀掉，而非流程失败
+- **沙箱内 iOS 模拟器不可用**：`safe_run.sh` 下这些脚本直接 rc=3（XCUITest 驱动在嵌套沙箱内不可靠）⇒ 降级 `shot.sh` + `logs.sh`；iOS 真机走 `appium/`
+- 依赖 Flutter **Semantics Tree**：无文本控件（Icon/图片按钮/纯 Container）须 App 侧包 `Semantics(label:/identifier:)`；仅支持 iOS 模拟器，不支持真机与 Desktop
+- 真机/冷启动单次可能 60~180s ⇒ **首选 `bg.sh` 包装**；日志停在 `Selected device … port …` 之后无输出多为被外层超时杀掉，不是流程失败
 
 ## Vision 命令（<S>/scripts/vision/）
 
-| 命令 | 说明 |
-|---|---|
-| `python vision_read.py --image <path> --task <task> [--question "..."] [--region x1,y1,x2,y2] [--compare-image <path>] [--no-cache]` | 视觉分析：ui_analysis/ocr/find_element/compare/error_analysis，返回结构化 JSON（含 bbox/confidence） |
+命令与参数见 `references/commands-detail.md`（含 `vision_read.py` 全部开关与返回结构）。路由规则见下节。
 
 ### Android UI 复现循环
 ```
@@ -344,7 +297,7 @@ run.sh → settle.sh → (tap_verify.sh "目标按钮" --expect has:<目标页�
 2. **Maestro**（`maestro/tap.sh` / `assert.sh` / `flow.sh`）— 语义定位，无需坐标、无需截图；多步/输入用 `flow.sh`（`eraseText` + `inputText`），中文输入只能走这里
 3. **`tap_snapshot.sh 关键词`** — 已有 ≤60 s 快照时最快（命中缓存 <1 s），且能点 `clickable=false` 的文本节点；无缓存时 ≈ 一次 `snapshot.sh` + 点击。⚠️ **页面切换后必须 `--fresh`**，否则按旧坐标点
 4. `ui.sh` 命中 → `tap.sh --text 关键词` / `tap.sh x y`；**目标不在当前屏**时用 `findtap.sh 关键词`（自动滚动查找+点击，省掉手工「滑一次 dump 一次」）
-5. **Vision 智能命令**（语义树缺失/视觉状态判断时；macOS 的 `smart_tap.sh` 见 `references/platform-extra.md`，图像分析见本节 Vision 命令）
+5. **Vision 智能命令**（语义树缺失/视觉状态判断时；macOS 的 `smart_tap.sh` 见 `references/platform-extra.md`，图像分析见 `references/commands-detail.md` 的 Vision 表）
 6. 坐标点击前必须 `shot.sh` + `Read` 确认当前页（属 L2 白名单④；滑动/点击后先 `settle.sh`，避免抓到动画中间帧）
    > 例外：**与点击同源于同一时刻语义快照**的坐标（`tap_snapshot.sh`、`snapshot.sh --center` + `tap.sh x y`）不属坐标兜底，免 `shot.sh` 前置；危险操作仍需确认（白名单⑤）。
    > 2–4 与 6 的 rc=0 **都只表示事件已送达**：必须再用 `assert_page.sh --wait` 判「有没有点中」。
@@ -365,21 +318,10 @@ run.sh → settle.sh → (tap_verify.sh "目标按钮" --expect has:<目标页�
 
 ## iOS 模拟器（<S>/scripts/ios/）
 
-前置：Xcode 已装、至少一个模拟器可用（无已启动的会尝试 boot 第一个可用项）。
+命令表（`build`/`run`/`logs`/`shot`/`logclear` 的开关与退出码）、能力边界与 integration_test 写法见 `references/platform-extra.md` §iOS 模拟器。两条硬约束：
 
-| 命令 | 说明 |
-|---|---|
-| `build.sh [--device] [--simulator] [flutter build 参数]` | 默认模拟器（`--debug --simulator`）；`--device` ⇒ 真机（**默认 `--profile`**，debug 受 iOS 14+ JIT 限制）；模拟器透传参数自动补 `--debug`/`--simulator`。⚠️ **只能在宿主机跑**：沙箱内 xcodebuild 的 SwiftPM 解析会嵌套 `sandbox-exec` 被拒 |
-| `run.sh [--device]` | 模拟器 simctl install+launch；真机 devicectl install+launch（输出 PID） |
-| `logs.sh [--device] [--app-only] [行数] [关键词]` | tail 日志 + 异常摘要：模拟器读 `app.log`；真机读 `app_device.log`。`--app-only` 只留 App 进程行（滤掉 Sandbox/kernel 噪声，实测 1978→575 行） |
-| `shot.sh [--device]` | 模拟器 simctl io screenshot；真机 devicectl capture（回退 idevicescreenshot） |
-| `logclear.sh [--device]` | 清空日志；`--device` 会**先停常驻 idevicesyslog 采集进程**（按 `syslog.pid` 第 2 行的 UDID 定向，多设备不误杀）再清 `app_device.log`；停不掉时报错不假装成功（真机调试结束后必跑，否则文件持续增长） |
-| （UI 操作）`<S>/scripts/maestro/tap.sh` | 语义点击（模拟器），见「Maestro 命令」节 |
-
-**能力边界**：**iOS 真机** UI 操作走 Appium（`appium/tap.sh --platform ios-device`，需 `IOS_TEAM_ID` 与 XCUITest，属实验路径）；**iOS 模拟器**用 Maestro（`maestro/tap.sh` / `assert.sh`，语义定位无需坐标），复杂多步场景优先 `maestro/flow.sh`。需代码级 UI 测试时才写 integration_test：
-```bash
-flutter test integration_test/<file>.dart -d <simulator_udid>
-```
+- `build.sh` **只能在宿主机跑**（沙箱内 xcodebuild 的 SwiftPM 解析会嵌套 `sandbox-exec` 被拒）；真机默认 `--profile`（iOS 14+ debug/JIT 限制）
+- UI 操作：模拟器走 Maestro（沙箱内 rc=3 不可用 ⇒ `shot.sh` + `logs.sh` 降级）；真机走 `appium/`（需 `IOS_TEAM_ID`）
 
 ## 其他平台（Appium / macOS / Windows）
 
@@ -391,13 +333,9 @@ flutter test integration_test/<file>.dart -d <simulator_udid>
 
 ## 测试分层策略
 
-| 层级 | 命令 | 耗时 | 依赖 |
-|---|---|---|---|
-| 单元测试 | `flutter test test/<file>` | < 10s | 无 |
-| Widget 测试 | `flutter test widget_test.dart` | 10s-1min | 无 |
-| Integration 测试 | `flutter test integration_test/<file>.dart -d <device>` | 1-3min | 模拟器/真机 |
+优先级：**能 unit 不 widget，能 widget 不 integration**；integration_test 拆成多个独立 test 文件、模拟器优先，命令同样走 `bg.sh`（见核心规则 7）。
 
-**优先级**：能 unit 不 widget，能 widget 不 integration。integration_test 拆成多个独立 test 文件、模拟器优先，命令同样走 `bg.sh`（见核心规则 7）。
+层级、命令、耗时与依赖表见 `references/commands-detail.md`。
 
 ## 角色协作
 

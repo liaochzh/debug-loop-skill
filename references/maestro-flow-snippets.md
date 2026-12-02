@@ -3,6 +3,30 @@
 > **何时必读**：需要写 `maestro/flow.sh` 的 YAML、或想把「等动画 → 点击 → 断言」一次跑完时。
 > `flow.sh <flow.yaml>` 会**自动注入 `appId` 头**（见 `scripts/maestro/_common.sh` 的 `prepare_flow`）。
 
+## 命令表与能力边界（`<S>/scripts/maestro/`）
+
+> ⚠️ **沙箱内 iOS 模拟器不可用**：`safe_run.sh` 下这些脚本会直接 rc=3（XCUITest 驱动在嵌套沙箱内不可靠）。
+> 降级用 `shot.sh` + `logs.sh`；iOS 真机走 `appium/`。详见「权限纪律」。
+
+**无障碍语义定位，无需坐标**；同一 YAML 跨 Android/iOS。前置：`brew tap mobile-dev-inc/tap && brew install --formula mobile-dev-inc/tap/maestro`。
+
+| 命令 | 说明 |
+|---|---|
+| `tap.sh "<文本>"` | 点击可见文本（首选；自动注入 appId） |
+| `tap.sh "<id>" --id` | 按 Semantics identifier / 资源 ID 点击 |
+| `tap.sh "<文本>" --index 2` | 多个匹配时取第 N 个（1-based） |
+| `assert.sh "<文本>"` | 断言可见（退出码 0=通过，非 0=失败/错误） |
+| `assert.sh "<文本>" --not-visible` | 断言不可见 |
+| `flow.sh <flow.yaml>` | 执行任意 Maestro 流程（整流程一次调用，避免逐击开销） |
+
+通用可选参数：`--platform android|ios`（缺省自动判定）、`--device <id>`、`--app-id <id>`。
+
+**前提与边界**：
+- Maestro 依赖 Flutter **Semantics Tree**：含文本控件（`Text`/`TextField`）隐式可定位；**无文本控件（Icon/图片按钮/纯 Container）须 App 侧包 `Semantics(label:/identifier:)`**（`identifier` 需 Flutter ≥ 3.19）
+- 仅支持 **iOS 模拟器**（不支持 iOS 真机）；**不支持 Flutter Desktop**
+- 不自动 `launchApp`（保持调用前页面状态）；冷启动请先跑平台 `run.sh`
+- **真机/冷启动慢**：Maestro 为 JVM 进程，真机首次运行含驱动握手，单次成功也可能 60~180s。**首选用 `bg.sh` 后台模式包装执行**（见 SKILL「长任务后台模式」），可彻底绕开 120s 前台超时；确需前台直调时才把工具超时设 **≥180s**。若日志停在 `Selected device … port …` 之后无输出，多为被外层超时杀掉，而非流程失败
+
 ## 写片段的三条硬约束
 
 1. **片段首行不要写 `appId:`** —— 由 `flow.sh` 从 `.debug.env`（`ANDROID_APP_ID` / `IOS_BUNDLE_ID`）自动注入；只有需要显式指定别的包名时才自带。

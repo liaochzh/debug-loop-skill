@@ -27,7 +27,7 @@
 | 证据分层 + 主张映射 | `SKILL.md`「证据与主张（回报口径）」；`references/autoDebug-task-template.md` 回报要求 |
 | 失败边界分类（先分类再改码） | `SKILL.md`「先分类再改码」表；`references/autoDebug-task-template.md` 失败处理 |
 | 故障速查（避免重复踩坑） | 新增 `references/troubleshooting.md`（A–G，后续补 C4 / Z） |
-| SKILL.md 控制在 500 行内、深内容下沉 | SKILL.md 456 行；troubleshooting / autoDebug 模板独立成文 |
+| SKILL.md 控制在 500 行内、深内容下沉 | SKILL.md 394 行；命令表下沉 `references/commands-detail.md`，Maestro/平台/iOS 细节各自成文 |
 
 ## 明确不采纳
 

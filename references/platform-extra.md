@@ -59,3 +59,30 @@ powershell -ExecutionPolicy Bypass -File <S>\scripts\windows\shot.ps1
 - `run.sh --device` → `devicectl device install app` + `process launch`（输出 PID）
 - `shot.sh --device` → `devicectl device capture screenshot`（失败回退 `idevicescreenshot`）
 - `logs.sh --device [--app-only] [行数] [关键词]` → 读 `build/debug/app_device.log`（后台 `idevicesyslog --syslog-relay | grep "<App 进程名>("` 采集；进程名由产物 `CFBundleExecutable` 推导，`.debug.env` 的 `IOS_APP_NAME` 可覆盖，缺省回退 `Runner`；模拟器日志仍为 `app.log`，两者分文件不交叉）
+
+## 模拟器 vs 真机（选型参考）
+
+| 维度 | 模拟器 | 真机 |
+|---|---|---|
+| 速度 | **快**（启动快，CPU/GPU 模拟开销小） | 慢（设备性能、安装延迟） |
+| Agent 操作稳定性 | **稳定**：分辨率固定（如 Pixel 5 / iPhone 15），无物理按键干扰 | 受分辨率、刷新率、权限弹窗影响 |
+| UI 元素定位 | **predictable**：Flutter 语义标签在模拟器上识别率高 | 可能因渲染差异或 Native 权限弹窗失败 |
+| 日志/截图 | **纯净**：无额外弹窗，`logcat`/`screencapture` 直接 | 可能需权限确认、弹窗遮挡 |
+
+## iOS 模拟器（`<S>/scripts/ios/`）
+
+前置：Xcode 已装、至少一个模拟器可用（无已启动的会尝试 boot 第一个可用项）。
+
+| 命令 | 说明 |
+|---|---|
+| `build.sh [--device] [--simulator] [flutter build 参数]` | 默认模拟器（`--debug --simulator`）；`--device` ⇒ 真机（**默认 `--profile`**，debug 受 iOS 14+ JIT 限制）；模拟器透传参数自动补 `--debug`/`--simulator`。⚠️ **只能在宿主机跑**：沙箱内 xcodebuild 的 SwiftPM 解析会嵌套 `sandbox-exec` 被拒 |
+| `run.sh [--device]` | 模拟器 simctl install+launch；真机 devicectl install+launch（输出 PID） |
+| `logs.sh [--device] [--app-only] [行数] [关键词]` | tail 日志 + 异常摘要：模拟器读 `app.log`；真机读 `app_device.log`。`--app-only` 只留 App 进程行（滤掉 Sandbox/kernel 噪声，实测 1978→575 行） |
+| `shot.sh [--device]` | 模拟器 simctl io screenshot；真机 devicectl capture（回退 idevicescreenshot） |
+| `logclear.sh [--device]` | 清空日志；`--device` 会**先停常驻 idevicesyslog 采集进程**（按 `syslog.pid` 第 2 行的 UDID 定向，多设备不误杀）再清 `app_device.log`；停不掉时报错不假装成功（真机调试结束后必跑，否则文件持续增长） |
+| （UI 操作）`<S>/scripts/maestro/tap.sh` | 语义点击（模拟器），见 `maestro-flow-snippets.md` 的命令表 |
+
+**能力边界**：**iOS 真机** UI 操作走 Appium（`appium/tap.sh --platform ios-device`，需 `IOS_TEAM_ID` 与 XCUITest，属实验路径）；**iOS 模拟器**用 Maestro（`maestro/tap.sh` / `assert.sh`，语义定位无需坐标），复杂多步场景优先 `maestro/flow.sh`。需代码级 UI 测试时才写 integration_test：
+```bash
+flutter test integration_test/<file>.dart -d <simulator_udid>
+```
