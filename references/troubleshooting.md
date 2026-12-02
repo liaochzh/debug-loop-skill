@@ -73,6 +73,14 @@
 | 重试后出现重复副作用（提交两次、删两条） | 二击纪律缺失 | `tap_verify.sh` 在页面**已变化**时不再重试；危险词（删除/解绑/支付/提交…）默认禁二击，确认可再点才加 `--allow-danger` |
 | 点完准备断言，却不知道该断言什么 | 只有「页面变了」没有目标文本 | `--expect none`（主判目标节点消失/节点数变化；**仅文本集变化是弱证据**，自动刷新页会自行漂移 ⇒ 脚本打 `❌ 弱判据` 并按未通过算，确认可接受时加 `--allow-weak`）。点后快照失败判「无法判定」⇒ 不重点、rc=1 |
 
+## C4. 手势与画面判据（双击 / 捏合 / 视频帧）
+
+| 现象 | 判定 | 处置 |
+|---|---|---|
+| 双击只在真机偶尔生效，两次 `tap.sh` 拼不出双击 | 两次调用的间隔不可控，凑不进双击判定窗（常见 280ms），**不是 App bug** | 用 Maestro `doubleTapOn`（或 Appium 双击）**一次**注入；不要用两条 `tap.sh` 冒充双击 |
+| 直播/播放中的截图「每次都不一样」，像素比对全失败 | 每帧画面都在变，md5 / 像素差不是稳定判据 | 先**冻结画面**（暂停或回放到静帧）再截图比对；需要位移时用行/列剖面 SAD 给**有符号**位移；直播态禁止用 md5 判「有没有变化」 |
+| 捏合（pinch）在真机注不进去 | Maestro 无 `pinch` 命令，沙箱也无多指注入手段 | 登记「真机未验证」，以单测/代码证据覆盖；不要用坐标序列硬凑后声称验过 |
+
 ## D. Maestro
 
 | 现象 | 判定 | 处置 |
@@ -99,6 +107,15 @@
 | `LOG_DIR 必须是项目内相对路径` | 禁止绝对路径与 `..` 逃逸 |
 | `未知键（已忽略）` | 键名拼错（如 `ANDROID_PACKAGE`），改回 `ANDROID_APP_ID` |
 | 引号未闭合 | `KEY="值` 缺右引号 |
+
+## Z. 后台任务与收尾（会话停不下来）
+
+| 现象 | 判定 | 处置 |
+|---|---|---|
+| 子会话一直 `running`，但两轮结论都已回报 | 某条前台命令超时被 harness 转成后台 shell，进程没回收；结论本身已完成 | 预防：可能阻塞的命令一律 `bg.sh`（含 `install.sh` / `run.sh` / `maestro` / `appium`）；收尾：`bg.sh list` 必须无 `RUNNING`，无用作业 `bg.sh kill <job_id>` |
+| 工具返回 `<shell id>` 而不是命令输出 | 命令超过前台超时被转后台 shell，会话内**没有工具**能回收，它会一直占着会话的 `running` | 立即停止等待，回报写明「遗留后台 shell（id + 命令）」。**回收**：父会话发 `DELETE /api/shell/<id>?location[directory]=<该 shell 的 cwd>`（`Authorization: Basic base64("opencode:<service.json 的 password>")`），204 后 GET 返 404 即已移除；无 API 权限时才交用户手动终止。不要反复 follow-up 等它 |
+| `bg.sh kill` 报「进程仍存活」 | job 已脱离进程组（`nohup` 兜底路径），负 PID 杀不到 | 按 `bg.sh list`/日志里的 PID 人工终止，并在项目 pitfalls 记账 |
+| `android/run.sh` 长时间无输出 | 内含 `install.sh`（`adb install` 耗时不稳），不是启动逻辑卡死 | 走 `bg.sh start android/run.sh`；已装同包只需冷启时用设备侧 `am start`（并记入项目 pitfalls） |
 
 ## G. 记录新故障
 

@@ -293,6 +293,47 @@ if should_run "子命令"; then
   echo ""
 fi
 
+# ---------- 7b. kill 子命令（回收遗留 RUNNING job）----------
+if should_run "kill"; then
+  echo "[7b] kill（终止 RUNNING / 幂等 / 参数守卫）"
+  P=$(new_project killjob)
+  J=$(start_job "$P" tools/slow.sh)
+  sleep 1
+  ko=$( cd "$P" && bash "$BG" kill "$J" 2>&1 ); krc=$?
+  expect_rc "kill 运行中 job → 0" 0 "$krc"
+  if [ "$krc" -ne 0 ]; then
+    echo "  ---- kill 实际输出（rc=${krc}）----"
+    printf '%s\n' "$ko" | sed 's/^/  | /'
+    echo "  ---- 现场 ----"
+    echo "  | pid文件: $(cat "$P/build/debug/jobs/$J.pid" 2>/dev/null)"
+    echo "  | 进程: $(ps -p "$(cat "$P/build/debug/jobs/$J.pid" 2>/dev/null)" -o pid=,stat=,args= 2>/dev/null | cut -c1-200)"
+    echo "  ------------------"
+  fi
+  expect_contains "kill 输出已终止"          "$ko" "已终止"
+  st=$( cd "$P" && bash "$BG" status "$J" 2>&1 )
+  expect_contains "kill 后状态为 FAILED"     "$st" "FAILED"
+
+  # 强化：进程确实死了（不能只看状态文件）
+  kp=$(cat "$P/build/debug/jobs/$J.pid" 2>/dev/null)
+  if [ -n "$kp" ] && kill -0 "$kp" 2>/dev/null; then
+    FAIL=$((FAIL+1)); FAILED_CASES+=("kill 后 PID 仍存活"); echo "  ❌ kill 后 PID ${kp} 仍存活"
+  else
+    PASS=$((PASS+1)); echo "  ✅ kill 后 PID 已消失"
+  fi
+  if pgrep -f "jobs/$J.run.sh" >/dev/null 2>&1; then
+    FAIL=$((FAIL+1)); FAILED_CASES+=("kill 后 runner 残留"); echo "  ❌ runner 进程仍残留（jobs/$J.run.sh）"
+  else
+    PASS=$((PASS+1)); echo "  ✅ runner 进程已回收"
+  fi
+
+  # 幂等：已结束再 kill 不报错
+  ( cd "$P" && bash "$BG" kill "$J" >/dev/null 2>&1 );            expect_rc "重复 kill 幂等 → 0" 0 $?
+  # 参数守卫
+  ( cd "$P" && bash "$BG" kill >/dev/null 2>&1 );                  expect_rc "kill 缺 job_id → 2" 2 $?
+  ( cd "$P" && bash "$BG" kill no-such-job >/dev/null 2>&1 );      expect_rc "kill 不存在 job → 2" 2 $?
+  echo ""
+fi
+
 # ---------- 8. logwatch 契约（无需真机，只验参数/环境守卫与退出码路径）----------
 if should_run "logwatch"; then
   echo "[8] logwatch 契约（rc=2 参数 / rc=3 环境）"
@@ -524,9 +565,11 @@ if should_run "守卫内移"; then
   echo "[12] 守卫内移（桩 xcrun/adb/osascript，无需真机）"
   GP="$(new_project guard_inner)"
   printf 'IOS_BUNDLE_ID=com.test.ios\nMACOS_APP_NAME=fake\n' >> "$GP/.debug.env"
-  # 桩：三条外部命令一律失败 ⇒ 模拟「无 iOS 真机 / 无设备 / osascript 不可用」
-  for t in xcrun adb osascript; do printf '#!/bin/bash\nexit 1\n' > "$GP/tools/$t"; done
-  chmod +x "$GP/tools/xcrun" "$GP/tools/adb" "$GP/tools/osascript"
+  # 桩：外部命令一律失败 ⇒ 模拟「无 iOS 真机 / 无设备 / osascript 不可用」
+  # ⚠ 必须连 libimobiledevice 一起桩：_ios_device.sh 的最后兜底走 `idevice_id -l`，
+  #   若本机装了 libimobiledevice 且插着真机，会绕过 xcrun 桩读到真实 UDID ⇒ 「无真机」用例假红。
+  for t in xcrun adb osascript idevice_id ideviceinfo; do printf '#!/bin/bash\nexit 1\n' > "$GP/tools/$t"; done
+  chmod +x "$GP/tools/xcrun" "$GP/tools/adb" "$GP/tools/osascript" "$GP/tools/idevice_id" "$GP/tools/ideviceinfo"
 
   # 12.1-12.3 异常路径（修复前：rc=1、输出空 —— errexit 静默终止）
   OUT="$( cd "$GP" && PATH="$GP/tools:$PATH" bash -c 'set -euo pipefail; source "$1/appium/_common.sh"; d=$(resolve_ios_device); printf "D=[%s]\n" "$d"; echo "REACHED"' _ "$SCRIPT_DIR" 2>&1 )"; rc=$?

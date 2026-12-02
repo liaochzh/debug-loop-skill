@@ -13,7 +13,7 @@
 | 截图/点击时页面还在转场，取到中间态就下结论 | `settle.sh` 双帧比对等静止，**rc=0 必带 `判据=ui|screen`**，超时是 rc=1 而不是异常 |
 | Flutter 未开 semantics，UI 树为空却按「已静止」放行 | 判据是**语义节点数**不是字节数（真机实测空树 dump 仍有 3418 B）；`auto` 自动降级整屏像素，`--mode ui` 明确返回 rc=3「判定不可信」 |
 | 目标不在当前屏，白滑 6 屏才失败 | `findtap.sh` 语义树为空**首屏即 rc=1**，并给出三级降级路径 |
-| 长构建/长日志把会话卡死，或靠 `sleep 30` 猜 | `bg.sh` 后台任务 + pid/exit/log 三件套，轮询有规范、卡死有判定 |
+| 长构建/长日志把会话卡死，或靠 `sleep 30` 猜 | `bg.sh` 后台任务 + pid/exit/log 三件套，轮询有规范、卡死有判定、收尾有 `bg.sh kill` |
 
 ## 何时触发
 
@@ -53,7 +53,7 @@ bash <S>/scripts/android/logs.sh                     # 抓日志
 SKILL.md                    主流程：前置检查 → 平台路由 → 命令表 → 证据口径
 references/                 按需下钻（macOS 智能命令 / iOS 真机 Appium / Windows / Maestro 片段 / 故障速查 / 上游取舍）
 scripts/doctor.sh           五类事实自检
-scripts/bg.sh               长任务后台模式（pid / exit / log）
+scripts/bg.sh               长任务后台模式（pid / exit / log / kill）
 scripts/android/            build install run logs shot ui settle findtap tap swipe pull
 scripts/ios/                build run logs shot（模拟器）
 scripts/appium/             iOS 真机 / macOS 实验（WDA 签名、caps、source、tap、assert）
@@ -70,7 +70,7 @@ docs/baton/                 接力棒：模块级上下文（方案/审查结论
 
 ```bash
 bash scripts/test_common.sh    # 100 条断言，桩 adb，无设备
-bash scripts/test_bg.sh        # 215 项，临时目录构造假项目
+bash scripts/test_bg.sh        # 223 项全量（含 kill 组），临时目录构造假项目
 ```
 
 两者都**不连真机**；真机行为（判据、降级、findtap 命中）的实测记录与结论见 `docs/baton/debug-loop.md`。

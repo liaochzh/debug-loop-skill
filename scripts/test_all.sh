@@ -3,14 +3,14 @@
 #
 # 用法:
 #   bash <S>/scripts/test_all.sh           # 默认：common + bg 静态 + snapshot + safe_run + build_metrics + ios_common + interact + appium_host + flow
-#   bash <S>/scripts/test_all.sh --full    # 额外跑 bg.sh 全量（215 项，较慢）
+#   bash <S>/scripts/test_all.sh --full    # 额外跑 bg.sh 全量（含 kill 用例，较慢）
 #   bash <S>/scripts/test_all.sh -v        # 显示各子脚本完整输出
 #
 # 退出码: 0=全部通过 / 1=有子项失败 / 2=用法错误
 #
 # 说明:
 #   - 默认只跑 bg 的「静态」组（语法检查 + 多字节隐患），已覆盖全部 .sh；
-#     bg 的行为用例（215 项）与本次快照/断言改动无关，故默认不跑。
+#     bg 的行为用例（含 kill 组）与本次快照/断言改动无关，故默认不跑。
 #   - test_safe_run.sh（2026-11-03）：safe_run.sh 沙箱入口的负控制（非 macOS 自动跳过）。
 #   - test_build_metrics.sh（2026-11-04）：build_metrics.sh 状态机（stub 构建；非 macOS / 沙箱内跳过）。
 #   - 任一子项非零即判失败，但仍跑完其余子项（便于一次看全）。

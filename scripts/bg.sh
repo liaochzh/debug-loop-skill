@@ -12,13 +12,16 @@
 #   bg.sh logs <job_id> [-n 行数]              # 拉取输出（默认 50 行）
 #   bg.sh wait <job_id> [--timeout 秒]         # 短轮询（默认 100s；返回 10=还在跑，再调一次）
 #   bg.sh list                                 # 列出最近 job
+#   bg.sh kill <job_id>                        # 终止仍在跑的 job（TERM→KILL）；收尾自检用
 #
 # 示例:
 #   bg.sh start android/build.sh --debug
 #   bg.sh wait <job_id> --timeout 100     # 短轮询；返回 10 = 还在跑，再调一次
 #   bg.sh status <job_id>
+#   bg.sh kill <job_id>                   # 确认无用途的 RUNNING job 必须回收，别带着结束会话
 #
 # 退出码契约: 0=成功 / 1=任务失败 / 2=用法错误(参数非法·job 不存在) / 3=被强杀(LOST) / 10=仍在执行
+#   kill: 0=已终止或已结束 / 1=终止失败(进程仍存活) / 2=用法错误或 job 不存在
 # 约定: 从项目根执行（需 .debug.env；缺省时仅用默认 LOG_DIR）；job 元数据写入 build/debug/jobs/
 set -euo pipefail
 
@@ -80,10 +83,14 @@ require_job() {
 
 pid_alive() {
   [ -f "$1" ] || return 1
-  local p
+  local p state
   p=$(head -1 "$1" 2>/dev/null)
   case "$p" in ''|*[!0-9]*) return 1 ;; esac
   kill -0 "$p" 2>/dev/null || return 1
+  # 僵尸进程（TERM 已生效、父进程尚未收尸）对 kill -0 仍返回 0，ps 也仍显示原命令行。
+  # 必须按「已结束」处理：否则 kill 会误报「仍存活」，wait/status 也会永远 RUNNING。
+  state=$(ps -p "$p" -o stat= 2>/dev/null) || return 1
+  case "$state" in Z*) return 1 ;; esac
   # PID 可能已被系统回收并分配给无关进程：校验命令行确为本 runner
   local run="${1%.pid}.run.sh"
   if [ -f "$run" ]; then
@@ -319,6 +326,55 @@ cmd_wait() {
   exit 10
 }
 
+# 终止仍在跑的 job：先对进程组发 TERM，3s 内没退再 KILL。
+# 为什么需要：遗留 RUNNING job 会让子会话一直显示 running（父会话无法回收），
+#             收尾前必须能确定性地结束它，而不是留在后台。
+cmd_kill() {
+  [ $# -ge 1 ] || { echo "❌ 用法: bg.sh kill <job_id>"; exit 2; }
+  require_job "$1"
+  local st pid waited=0
+  st=$(job_state "$JOB_ID")
+  case "$st" in
+    DONE)   echo "ℹ️  job 已成功结束，无需终止"; exit 0 ;;
+    FAILED) echo "ℹ️  job 已失败结束，无需终止"; exit 0 ;;
+    LOST)   echo "ℹ️  job 进程已消失（LOST），无需终止"; exit 0 ;;
+  esac
+
+  pid=$(head -1 "$J_PID" 2>/dev/null)
+  case "$pid" in
+    ''|*[!0-9]*) echo "❌ 读不到有效 PID（${J_PID}），无法终止" >&2; exit 2 ;;
+  esac
+
+  # 负号 = 杀整个进程组：runner 下的 adb/flutter/sleep 子进程一并回收
+  kill -TERM -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  while pid_alive "$J_PID" && [ "$waited" -lt 30 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  local escalated=0
+  if pid_alive "$J_PID"; then
+    escalated=1
+    kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+    # KILL 后给收尸留窗口：僵尸态由 pid_alive 判死，这里只等真正存活的情况消失
+    waited=0
+    while pid_alive "$J_PID" && [ "$waited" -lt 20 ]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+  fi
+
+  # 落终态退出码（143=TERM / 137=KILL），让 status/wait 得到 FAILED 而不是永远 RUNNING
+  [ -f "$J_EXIT" ] || { if [ "$escalated" = 1 ]; then echo "137" > "$J_EXIT"; else echo "143" > "$J_EXIT"; fi; }
+
+  if pid_alive "$J_PID"; then
+    echo "❌ 终止失败：PID ${pid} 仍存活（escalated=${escalated} 等待=${waited}x0.1s stat=[$(ps -p "$pid" -o stat= 2>/dev/null)] args=[$(ps -p "$pid" -o args= 2>/dev/null | cut -c1-160)]）" >&2
+    exit 1
+  fi
+  echo "🛑 已终止 job: ${JOB_ID}（PID ${pid}）"
+  echo "   日志保留: $J_LOG"
+  exit 0
+}
+
 cmd_list() {
   if [ ! -d "$JOB_DIR" ]; then echo "(暂无 job)"; exit 0; fi
   local found=0 j id st
@@ -338,6 +394,7 @@ case "${1:-}" in
   logs)   shift; cmd_logs "$@" ;;
   wait)   shift; cmd_wait "$@" ;;
   list)   shift; cmd_list ;;
+  kill)   shift; cmd_kill "$@" ;;
   ""|-h|--help|help) usage ;;
   *) echo "❌ 未知子命令: $1"; usage; exit 2 ;;
 esac

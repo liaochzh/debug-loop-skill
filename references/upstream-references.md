@@ -26,8 +26,8 @@
 | 依赖安装归用户（不可变版本自举） | `SKILL.md` 执行约定最后一条 |
 | 证据分层 + 主张映射 | `SKILL.md`「证据与主张（回报口径）」；`references/autoDebug-task-template.md` 回报要求 |
 | 失败边界分类（先分类再改码） | `SKILL.md`「先分类再改码」表；`references/autoDebug-task-template.md` 失败处理 |
-| 故障速查（避免重复踩坑） | 新增 `references/troubleshooting.md`（A–G 七类） |
-| SKILL.md 控制在 500 行内、深内容下沉 | SKILL.md 412 行；troubleshooting / autoDebug 模板独立成文 |
+| 故障速查（避免重复踩坑） | 新增 `references/troubleshooting.md`（A–G，后续补 C4 / Z） |
+| SKILL.md 控制在 500 行内、深内容下沉 | SKILL.md 456 行；troubleshooting / autoDebug 模板独立成文 |
 
 ## 明确不采纳
 

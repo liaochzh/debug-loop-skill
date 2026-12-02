@@ -210,7 +210,9 @@ iOS 模拟器**只校验不注入**（booted 与元数据 UDID 不符 ⇒ rc=1�
 
 ## 长任务后台模式（bg.sh）
 
-`flutter build`（Android 常 >120s / iOS 常 >300s）与 Maestro 冷启动（60~180s）会超过 shell 工具 **120s 前台默认超时**被强杀。凡预估 >60s 的命令一律用 `bg.sh` 包装，**不要直接前台调用**：
+`flutter build`（Android 常 >120s / iOS 常 >300s）、`adb install`、Maestro 冷启动（60~180s）会超过 shell 工具 **120s 前台默认超时**被强杀。**前台超时不是「变慢」，是事故**：命令被 harness 转成后台 shell 后，该进程在**本会话内**没有任何回收手段，本会话会永久停在 `running`，只能由父会话经服务端 API（`DELETE /api/shell/<id>?location[directory]=<cwd>`，见 troubleshooting Z）或用户手动终止。
+
+凡预估 >60s、或耗时不稳（安装 / 首次启动 / 驱动握手）的命令，一律 `bg.sh`，**禁止前台直调**：`build.sh`、`install.sh`、`run.sh`（内含安装）、`maestro/*`、`appium/*`、`driver.py`、`integration_test`。
 
 ```bash
 bash <S>/scripts/bg.sh start android/build.sh --debug   # 立即返回 job_id（<1s）
@@ -218,9 +220,11 @@ bash <S>/scripts/bg.sh wait <job_id> --timeout 100      # 短轮询，尾附 60 
 bash <S>/scripts/bg.sh status <job_id>                   # RUNNING / DONE / FAILED / LOST
 bash <S>/scripts/bg.sh logs <job_id> -n 50               # 观察进度
 bash <S>/scripts/bg.sh list                              # 最近 10 个 job
+bash <S>/scripts/bg.sh kill <job_id>                     # 终止仍在跑的 job（TERM→KILL）
 ```
 
 **退出码契约**：`0`=成功 / `1`=任务失败 / `2`=用法错误(参数非法/job 不存在) / `3`=被强杀(LOST) / `10`=仍在执行。
+`kill`：`0`=已终止或已结束 / `1`=终止失败（进程仍存活）/ `2`=用法错误或 job 不存在。
 
 ### ⚠️ 轮询规范（两条，务必遵守）
 
@@ -230,9 +234,17 @@ bash <S>/scripts/bg.sh list                              # 最近 10 个 job
 可包装任意脚本（`android/build.sh`、`maestro/flow.sh <flow.yaml>`、`macos/smart_tap.sh "<kw>"` 等），job 元数据落 `build/debug/jobs/`。
 ⚠️ `ios/build.sh` **除外**：iOS 构建须在宿主机跑（沙箱内 SwiftPM 嵌套 `sandbox-exec` 被拒），见「权限纪律」。
 
+### 收尾自检（强制，回报前）
+
+1. `bg.sh list`：只允许出现 `DONE` / `FAILED` / `LOST`；仍有 `RUNNING` ⇒ 先 `bg.sh wait <job_id> --timeout 100` 短轮询到终态。
+2. 确认无用途的 `RUNNING`（例：已改用 `am start` 冷启、原 `run.sh` 仍在跑）⇒ `bg.sh kill <job_id>`，**不得留着结束会话**。
+3. 若某条前台命令已被 harness 转成后台 shell（工具返回 shell id 而非输出）⇒ 该进程无法在会话内回收：立即停止等待，
+   在回报里写明「遗留后台 shell（id + cwd + 命令）交由父会话或用户终止」，并继续完成其余可完成步骤。
+   **不要**据此反复 follow-up 等待——那只会让本会话一直显示 running。
+
 ## 修改脚本前必读
 
-**改动 `scripts/bg.sh` 或 `scripts/test_bg.sh` 后，必须先跑完整回归**（215 项，实测约 33s）：
+**改动 `scripts/bg.sh` 或 `scripts/test_bg.sh` 后，必须先跑完整回归**（全量用例，实测约 33s；新增 kill 用例已并入）：
 
 ```bash
 bash <S>/scripts/test_bg.sh          # 全量
@@ -407,6 +419,7 @@ build 通过 `task(subagent_type="autoDebug", prompt="...")` 把真机操作派�
 8. UI 操作优先级：tap_verify.sh（带断言回执）> Maestro > tap_snapshot.sh（页面切换后必须 `--fresh`）> ui.sh/tap.sh/findtap.sh > Vision；任何路径失败先用 `snapshot.sh` 取摘要定位失败层，摘要为空再 `shot.sh`，禁止盲点坐标
 9. **输入一律走脚本**（`android/input.sh` / `driver.py find-type`）：先清空再输入、读回校验；禁止临场拼 `adb shell input text`；`rc=0` 只代表事件送达，不代表点中/输入对
 10. **每条结论都要绑证据**（见下节）；没有证据一律写「未验证」，不得写「已修复」
+11. **可能阻塞的命令不进前台**：`install.sh` / `run.sh`（含安装）/ `build.sh` / `maestro/*` / `appium/*` / `driver.py` 一律 `bg.sh`；回报前 `bg.sh list` 无 RUNNING（有则 `bg.sh kill`）——遗留后台进程会让本会话永久 `running`，父会话无法替你回收
 
 ## 证据与主张（回报口径）
 

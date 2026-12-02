@@ -8,8 +8,8 @@
 - 历史回滚点：`~/debug-loop-snap-20261027/`（入库前的快照；现可直接 `git revert`/`git checkout`）
 - 判据公共段：`scripts/android/_common.sh`（`MIN_DUMP_BYTES` / `SETTLE_MIN_PNG_BYTES` / `SETTLE_FRAME_ALARM` / `ui_has_semantics()`）
 - 被测对象：`scripts/android/settle.sh`、`scripts/android/findtap.sh`
-- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（215 项，约 33s）、`scripts/test_safe_run.sh`（90 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（146 项）；`scripts/test_all.sh` 串联九项
-- 文档：`SKILL.md`（371 行）+ `references/{macos-smart,appium-ios-device,maestro-flow-snippets,troubleshooting,autoDebug-task-template}.md`
+- 回归：`scripts/test_common.sh`（G1–G13，120 项）、`scripts/test_bg.sh`（**223 项**，约 35s；含 `bg.sh kill` 用例 8 条）、`scripts/test_safe_run.sh`（90 项）、`scripts/test_build_metrics.sh`（27 项）、`scripts/test_ios_common.sh`（12 项）、`scripts/test_interact.sh`（184 项）、`scripts/test_appium_host.sh`（70 项）、`scripts/test_flow.sh`（146 项）；`scripts/test_all.sh` 串联九项
+- 文档：`SKILL.md`（456 行）+ `references/{macos-smart,appium-ios-device,maestro-flow-snippets,troubleshooting,autoDebug-task-template}.md`
 
 ## 关键约束
 - `settle` 判据是**语义节点数**（`ui_has_semantics`），**不是字节数**；字节只做完整性下限（256 B），整屏截图另有下限（1024 B）。
