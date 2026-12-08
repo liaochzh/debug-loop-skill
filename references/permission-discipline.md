@@ -83,6 +83,7 @@
   `ios/run.sh --device` 在沙箱内会带宿主机指引 **rc=3** 退出（**先停旧采集、安装失败即退出，不留孤儿采集**）；
   安装+启动交主 agent 在宿主机跑 `bash <S>/scripts/ios/run.sh --device`（cwd 为项目根）。
   ⚠️ 把 `.app` 暂存到 `${TMPDIR}` **无效**（已实测），不要重试这类绕过。
+- **iOS 真机 debug(JIT) 包的启动**：`devicectl install` 与 `xcodebuild` 在沙箱内都被拒 ⇒ `flutter run` 只能在**宿主/primary 态**执行。子代理冷启动 debug 包（`devicectl process launch` / `run.sh --device`）必停在「In iOS 14+…」限制页 —— 这不是崩溃、不可在本会话取证；立即回报交执行方起 `flutter run`，**不要**改试 Appium / `devicectl` 拷 `Documents` / 反复 launch（速判与回报模板见 `references/ios-debug-launch.md`）。
 - **沙箱内已知能力限制（iOS 模拟器语义能力）**：XCUITest 驱动（maestro 的 iOS 侧）在嵌套沙箱内起不来
   （`maestro-driver` 数秒内退出，JVM 无限轮询 `127.0.0.1:22087`）⇒ 以下命令在沙箱内**直接 rc=3 快失败**，不重试：
   - `snapshot.sh --platform ios`、`assert_page.sh --platform ios`

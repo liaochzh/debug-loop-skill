@@ -94,7 +94,7 @@
 | 现象 | 判定 | 处置 |
 |---|---|---|
 | 首启 page source 只有 ~1KB | Flutter semantics 激活延迟 | 重跑一次 `source.sh` |
-| 源里只有「In iOS 14+, debug mode Flutter apps …」 | 设备上是 **debug** 包（JIT 限制） | 用 `ios/build.sh --device`（默认 profile）+ `run.sh --device` 重装 |
+| 源里只有「In iOS 14+, debug mode Flutter apps …」 | 设备上是 **debug** 包，且**脱离工具链启动**（JIT 限制页） | 先判包类型：需要语义操作且可接受 AOT ⇒ `ios/build.sh --device`（默认 profile）+ `run.sh --device` 重装；**需要 debug 包本身**（注入/运行中日志）⇒ 不能重装成 profile，唯一通路是宿主 `flutter run`，按 `references/ios-debug-launch.md` 交回并立即停，不试 Appium/拷文件 |
 | `No Accounts` / code 65 | Xcode 账号不可用 | 转 WDA 离线路线（`wda_prepare.sh` + 描述文件手签），**不要**自动注册设备 |
 | mac2 找不到 Flutter 控件 | upstream 已知限制 | 回退 `macos/smart_tap.sh`（Vision） |
 

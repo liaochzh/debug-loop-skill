@@ -124,7 +124,7 @@ metadata:
 - **写面**：项目 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp`；`--profile build` 才放开整个项目根。`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.netrc`、Keychains 全拒；`.env*` 读不到，仅 `.debug.env` 可读。
 - **`<S>` 必须绝对路径**：`~` / `$HOME` / 相对路径不匹配白名单 ⇒ 秒拒。
 - **`117` = 沙箱不可用（fail-closed）**：停下并回报，不得裸跑绕过；其余退出码是脚本自己的（`snapshot.sh` 的 `4` = 语义树为空，属正常观测）。
-- **必须交回主 agent**：`flutter build ios`（嵌套沙箱被系统拒，换 profile 也无效）、`devicectl install`（沙箱内能力缺失）、**起宿主 Appium 服务**（沙箱内起会继承 Seatbelt profile 成残废服务；主 agent 在宿主跑 `bash <S>/scripts/appium/host_server.sh ensure --project-root <项目根>`，子代理只复用，未就绪时 `ensure_appium_server` 返回 rc=3 并给指引）。回报写「需主 agent 在宿主机执行」。
+- **必须交回主 agent**：`flutter build ios`（嵌套沙箱被系统拒，换 profile 也无效）、`devicectl install`（沙箱内能力缺失）、**宿主 `flutter run` 启动 iOS 真机 debug(JIT) 包**（沙箱内两样依赖都被拒；`devicectl process launch` / `run.sh --device` 冷启必停 iOS14 限制页，见 `references/ios-debug-launch.md`）、**起宿主 Appium 服务**（沙箱内起会继承 Seatbelt profile 成残废服务；主 agent 在宿主跑 `bash <S>/scripts/appium/host_server.sh ensure --project-root <项目根>`，子代理只复用，未就绪时 `ensure_appium_server` 返回 rc=3 并给指引）。回报写「需主 agent 在宿主机执行」。
 - **沙箱内 iOS 模拟器语义能力不可用**：`snapshot.sh` / `assert_page.sh --platform ios` 与 `maestro/*` 的 iOS 路径 rc=3 快失败 ⇒ 降级 `shot.sh` + `logs.sh`，不重试。
 - **禁止**：`>` / `>>` 重定向；`&&` / `;` 串联裸命令（都会绕过沙箱入口）。
 - 完整判据（`Operation not permitted` 读法、profile 放行清单、Flutter SDK 缓存软链、内联脚本形态）→ `references/permission-discipline.md`。
@@ -198,7 +198,7 @@ iOS 模拟器**只校验不注入**（booted 与元数据 UDID 不符 ⇒ rc=1�
 | Android 真机/模拟器 | `<S>/scripts/android/` | ✅ `snapshot.sh` | ★完整：构建/启动/日志/截图/UI 点击滑动（**Flutter 与原生工程均可用**；原生工程无 `build.sh`，见「执行约定」能力表） |
 | Android/iOS 模拟器 语义 UI | `<S>/scripts/maestro/` | —（`assert_batch.sh` 批量断言） | ★无障碍语义定位点击/断言（跨端同 YAML，无需坐标）——**限 Flutter 工程**（原生工程走 `ui.sh`/`tap.sh`）；⚠️ **iOS 模拟器在沙箱内不可用**（rc=3，见「权限纪律」） |
 | iOS 模拟器 | `<S>/scripts/ios/` | ⚠️ 仅沙箱外（`maestro hierarchy`；沙箱内 rc=3 降级为 `shot.sh`+`logs.sh`） | 启动/安装/日志/截图（UI 操作走 Maestro，见下）；构建 `build.sh` **仅沙箱外**（嵌套 `sandbox-exec` 被拒） |
-| iOS 真机 | `<S>/scripts/ios/`（命令加 `--device`） | ✅（需 profile/release 包） | 安装启动（`devicectl`：**安装沙箱内不可用** ⇒ `run.sh --device` rc=3 并交宿主机；`process launch` 可用）/日志（`idevicesyslog --syslog-relay`）/截图（`devicectl capture`）；**构建 `build.sh --device` 只能在宿主机**（嵌套 `sandbox-exec` 被拒）；等价设 `IOS_TARGET=device` |
+| iOS 真机 | `<S>/scripts/ios/`（命令加 `--device`） | ✅（需 profile/release 包） | 安装启动（`devicectl`：**安装沙箱内不可用** ⇒ `run.sh --device` rc=3 并交宿主机；`process launch` 可用）/日志（`idevicesyslog --syslog-relay`）/截图（`devicectl capture`）；**构建 `build.sh --device` 只能在宿主机**（嵌套 `sandbox-exec` 被拒）；等价设 `IOS_TARGET=device`。⚠️ **debug(JIT) 包只能由宿主 `flutter run` 启动**：`devicectl process launch` / `run.sh --device` 冷启必停 iOS14 限制页，且 `flutter-run.log`/Appium/文件日志三条通道随之失效 —— 速判与交回模板见 `references/ios-debug-launch.md` |
 | iOS 真机 语义 UI | `<S>/scripts/appium/` | ✅（Appium page source） | 语义 UI（xcuitest；需 Apple 签名/TeamID，见下）——**限 Flutter 工程** |
 | macOS desktop | `<S>/scripts/macos/` | ⚠️ 实验（Appium mac2） | 构建/启动/日志/截图/智能点击（Vision）+ Appium mac2（实验）；坐标点击可用 `tap_snapshot.sh --platform macos`（**实验**：`AXFrame` 形态未真机实测） |
 | Windows desktop | `<S>/scripts/windows/` | ❌ 退回截图 | 构建/启动/日志/截图（需在 Windows 机执行） |
@@ -257,7 +257,7 @@ bash <S>/scripts/bg.sh kill <job_id>                     # 终止仍在跑的 jo
 
 **启动模拟器**：Android `flutter emulators --launch <avd_name>`（或 `$ANDROID_HOME/emulator/emulator -avd <name>`）；iOS `open -a Simulator` + `xcrun simctl boot <device_udid>`。
 
-**iOS 真机**：前置（USB + 已配对 + 开发者模式）、`--profile` 默认构建、`build/run/shot/logs --device` 的命令与锁文件见 `references/platform-extra.md` §iOS 真机（devicectl）；等价开关 `IOS_TARGET=device` / `IOS_DEVICE_UDID`，**默认仍是模拟器**。
+**iOS 真机**：前置（USB + 已配对 + 开发者模式）、`--profile` 默认构建、`build/run/shot/logs --device` 的命令与锁文件见 `references/platform-extra.md` §iOS 真机（devicectl）；等价开关 `IOS_TARGET=device` / `IOS_DEVICE_UDID`，**默认仍是模拟器**。⚠️ 若任务是 **debug 包运行中取证**（注入日志等），唯一启动方式是**宿主 `flutter run`**，沙箱子代理做不到；看到「In iOS 14+…」限制页即为终止信号，按 `references/ios-debug-launch.md` 回报交回，不要转 Appium/拷文件空转。
 
 **固定设备**：团队统一一个型号（如 Pixel 5 / iPhone 15），永久使用该 UDID/avd，避免每次换设备重新定位坐标。
 

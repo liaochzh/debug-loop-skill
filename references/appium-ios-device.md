@@ -44,11 +44,12 @@
 - 元素查找默认最长等 10s（`driver.py` 内置轮询；封装脚本不暴露 `--element-wait`）；首帧慢时用 `--wait N`。
 - 首次安装后的首启偶发空树（1099 B，Flutter semantics 激活延迟），重跑一次 `source.sh` 即恢复。
 - ⚠️ Flutter **debug** 包**可以**驱动，但必须满足两条，否则 page source 里只有「In iOS 14+, debug mode Flutter apps can only be launched from Flutter tooling…」限制页：
-  1. 先用 `flutter run -d <udid>` 把它启动起来（唯一可用的 debug 启动方式，见 `.ai/commands.md`；`devicectl process launch` / `run.sh --device` 冷启动必然踩限制页）；
+  1. 先用 `flutter run -d <udid>` 把它启动起来（唯一可用的 debug 启动方式，**必须在宿主/primary 态执行**，见 `references/ios-debug-launch.md`；`devicectl process launch` / `run.sh --device` 冷启动必然踩限制页）；
   2. `.debug.env` 设 `IOS_ATTACH_ONLY="1"` ⇒ caps 带 **`autoLaunch=false`** + `forceAppLaunch=false` + `shouldTerminateApp=false` + `noReset=true`，Appium **只 attach 不重启**（否则会话创建即重启 App，直接掉进限制页）。
      **`autoLaunch=false` 是唯一真正生效的那个**：`appium-xcuitest-driver/commands/wda/startup.js` 里写的是
      `bundleId: driver.opts.autoLaunch === false ? undefined : bundleId` —— 只给另外两个，WDA 仍会拿 `bundleId` 去
      terminate+launch；表现为「会话建完 App 的 PID 变了」，且**注入的进程环境变量（`Malloc*`）随之丢失**（压测证据作废）。
+  **若 App 此刻已停在限制页**（例如设备上是旧 debug 包、被冷启过）⇒ 本会话无法取证：立即回报交执行方起 `flutter run`，**不要**再试 Appium / `devicectl` 拷 `Documents` / 反复 launch（详见 `references/ios-debug-launch.md`）。
   另：`ios/run.sh --device` 的 `devicectl` 启动路径同理不可用于 debug 包，只适合 profile/release 包。
 - ⚠️ **产物可能悄悄是 debug 包**：Flutter 的 debug 与 release 都可能落在 `build/ios/iphoneos/`。判据只看一条：
   `build/ios/iphoneos/TinoSec.app/Frameworks/App.framework/flutter_assets/kernel_blob.bin` **存在 ⇒ debug**（JIT）；

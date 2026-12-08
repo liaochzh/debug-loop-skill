@@ -67,7 +67,7 @@ autoDebug 早期存在「提前返回」：只执行 2~3 步就返回、或因�
           ⚠️ 目标页面前提（登录页 / 已登录 / 首启协议页）**必须写明是否允许清数据**；
           未写清时子代理可能自行 `adb shell pm clear`，导致复现前提漂移。
 
-回报要求：执行完所有步骤后统一输出，含步骤完成表；命中 autoDebug 的七类中止条件才可提前停止
+回报要求：执行完所有步骤后统一输出，含步骤完成表；命中 autoDebug 的中止白名单（见其 system）才可提前停止
           **回报前必须 `bg.sh list` 确认无 RUNNING**（有则 `bg.sh kill <job_id>`）；若某条前台命令已被
           harness 转成后台 shell（工具返回 shell id），登记为第 7 类中止条件：「遗留后台 shell（id + cwd + 命令）交由父会话或用户终止」
           每条结论后必须跟证据坐标 `证据: build/debug/<文件>:<关键词/行>`；**不得仅用截图作证据**
@@ -146,6 +146,7 @@ autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny�
       `bash <S>/scripts/appium/host_server.sh ensure --project-root <项目根绝对路径>`（**不经 safe_run**，幂等可重复跑）。
       沙箱内**起不了**服务（Seatbelt profile 子进程继承且终身不可脱 ⇒ 残废服务），子代理只复用；
       未就绪时 `ensure_appium_server` 返回 **rc=3** 并打印宿主命令 ⇒ 任务书里要写明「rc=3 即登记阻塞交回主 agent，不要重试、不要试图在沙箱内起服务」
+- [ ] **iOS 真机 debug 包单**：产物是否含 `kernel_blob.bin`（⇒ debug/JIT）？若是且需要「运行中注入 / 运行中日志」⇒ 唯一启动是**宿主** `flutter run -d <udid> --debug --flavor <flavor> | tee <log>`（沙箱禁 xcodebuild + devicectl install）。任务书二选一写清：① 由主 agent/用户**先起** `flutter run`，子代理只做 attach/取证（`.debug.env` 设 `IOS_ATTACH_ONLY="1"`）；② 让子代理「命中限制页 / 缺 `flutter-run.log` / Appium 拒连即回报，附宿主命令，不试其它通道空转」。不得让子代理冷启 debug 包去做注入取证（必停限制页，见 `references/ios-debug-launch.md`）
 - [ ] 若目标工程**不是 Flutter**（无 `pubspec.yaml`）：任务里是否已写明「**跳过 Maestro / Appium**（这两处仍有 Flutter 门），直接用 `android/ui.sh` · `tap.sh`」「**不跑 `build.sh`**（构建交回主 agent）」
 - [ ] 完成标准是否已写成断言（优先）或至少可机器判定；是否写明「不得仅用截图作证据」
 - [ ] **是否写明起始页面状态**（登录页 / 已登录 / 首启协议页）以及**是否允许清数据**？未写清时子代理会自行 `adb shell pm clear`，复现前提漂移
@@ -171,3 +172,4 @@ autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny�
 | 「跑一下登录流程」 | 无步骤、无完成标准，autoDebug 自行发挥 |
 | 「构建然后安装」 | 未说装到哪台设备、用什么方式、判据是什么 |
 | 「点登录按钮」 | 单步简单命令，派 autoDebug 反而更慢（应走 build 的「真机验证快捷通道」直接执行） |
+| 「用 autoDebug 跑 iOS 真机 debug 包做注入取证」 | 沙箱无法 `flutter run`/冷启必停限制页；应主 agent/用户先起 `flutter run` 再只派 attach/取证，或直接交回执行方（见 `references/ios-debug-launch.md`） |
