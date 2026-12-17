@@ -123,10 +123,12 @@ metadata:
 - **唯一执行入口**：所有命令经 `bash <S>/scripts/safe_run.sh [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令>`；白名单外裸跑 `bash <S>/scripts/*.sh` 秒拒（结构护栏，不是缺权限）。
 - **写面**：项目 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp`；`--profile build` 才放开整个项目根。`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.netrc`、Keychains 全拒；`.env*` 读不到，仅 `.debug.env` 可读。
 - **`<S>` 必须绝对路径**：`~` / `$HOME` / 相对路径不匹配白名单 ⇒ 秒拒。
+- **入口路径固定**：`<S>` = `/Users/lcr/.config/opencode/skills/debug-loop`（软链真名，小写 `projects`）；不要用 glob/ls/pwd 查找入口或确认工作目录——工作目录就是任务书给的 `--project-root`。
+- **临时探针脚本**：写到项目 `docs/test/debug-loop/` 再用 safe_run 引用（edit 面白名单 `docs/test/*` 且沙箱 ui profile 可写 `docs/test/`）；不要写 `$TMPDIR/opencode/`（write/edit 面拒）或项目 `build/debug/`（subagent 写面 deny），项目内证据产物由脚本自身生成。
 - **`117` = 沙箱不可用（fail-closed）**：停下并回报，不得裸跑绕过；其余退出码是脚本自己的（`snapshot.sh` 的 `4` = 语义树为空，属正常观测）。
 - **必须交回主 agent**：`flutter build ios`（嵌套沙箱被系统拒，换 profile 也无效）、`devicectl install`（沙箱内能力缺失）、**宿主 `flutter run` 启动 iOS 真机 debug(JIT) 包**（沙箱内两样依赖都被拒；`devicectl process launch` / `run.sh --device` 冷启必停 iOS14 限制页，见 `references/ios-debug-launch.md`）、**起宿主 Appium 服务**（沙箱内起会继承 Seatbelt profile 成残废服务；主 agent 在宿主跑 `bash <S>/scripts/appium/host_server.sh ensure --project-root <项目根>`，子代理只复用，未就绪时 `ensure_appium_server` 返回 rc=3 并给指引）。回报写「需主 agent 在宿主机执行」。
 - **沙箱内 iOS 模拟器语义能力不可用**：`snapshot.sh` / `assert_page.sh --platform ios` 与 `maestro/*` 的 iOS 路径 rc=3 快失败 ⇒ 降级 `shot.sh` + `logs.sh`，不重试。
-- **禁止**：`>` / `>>` 重定向；`&&` / `;` 串联裸命令（都会绕过沙箱入口）。
+- **禁止（整条命令字符串匹配，引号内也算）**：入口命令内不得出现 `|` / `>` / `<` / 反引号 / `$(`；`;` / `&&` 串联裸命令也禁止（都会绕过沙箱入口或被 guard deny 整条拒）。多模式 grep 用多个 `-e`（`grep -e A -e B`）或分次调用；`logs.sh --grep` 传单一模式；不要 `cmd | head` / `2>&1`。
 - 完整判据（`Operation not permitted` 读法、profile 放行清单、Flutter SDK 缓存软链、内联脚本形态）→ `references/permission-discipline.md`。
 
 ## 页面快照与断言（`<S>/scripts/` — 跨平台）
