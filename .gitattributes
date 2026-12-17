@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+# Windows 入口必须 CRLF：cmd.exe 在 LF 下对 goto 与多行 if 块有已知问题；PowerShell 5.1 无 BOM 需 CRLF
+*.ps1 text eol=crlf
+*.cmd text eol=crlf

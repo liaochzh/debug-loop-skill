@@ -111,8 +111,9 @@ autoDebug 早期存在「提前返回」：只执行 2~3 步就返回、或因�
 
 ## 命令形态（最容易一次性废掉整轮任务的地方）
 
-autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny，只放行
-`bash /Users/<u>/.config/opencode/skills/debug-loop/scripts/safe_run.sh *`，另外 `* > *` / `* >> *` = deny。
+autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny，只放行平台对应的 safe_run 入口
+（macOS：`bash /Users/<u>/.config/opencode/skills/debug-loop/scripts/safe_run.sh *` 与 realpath 形态；
+Windows：`<S>/scripts/safe_run.cmd *`（首选）与 `<S>/scripts/safe_run.ps1 *`），另外 `* > *` / `* >> *` = deny。
 所以下列写法**整轮会被 tool-level 拒绝**，子代理只会把每条记为 UNVERIFIED 返回（不会换种写法重试）：
 
 | 任务书里不要这样写 | 后果 | 正确写法 |
@@ -123,8 +124,11 @@ autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny�
 | `bash <S>/scripts/… \| head -5` | 管道易被拒 | 用脚本自带 `--max N` 限行 |
 | `~/.config/…`、`$HOME/…`、`/Users/<u>/Projects/…`（大写 P） | 白名单是**字面量**比较 | 只用 `/Users/<u>/.config/opencode/skills/debug-loop` 这一形态 |
 
-**写法要求**：每一条命令都写成
-`bash /Users/<u>/.config/opencode/skills/debug-loop/scripts/safe_run.sh --profile ui --project-root <项目根绝对路径> -- <命令...>`。
+**写法要求**：每一条命令都写成（按目标机平台选一行）
+- macOS：`bash /Users/<u>/.config/opencode/skills/debug-loop/scripts/safe_run.sh --profile ui --project-root <项目根绝对路径> -- <命令...>`
+- Windows：`C:/Users/<u>/.config/opencode/skills/debug-loop/scripts/safe_run.cmd --profile ui --project-root <项目根绝对路径> -- <命令...>`
+  （或 realpath `C:/Users/<u>/projects/debug-loop-skill/scripts/safe_run.cmd`；Windows 无 bash，`.sh` 脚本不可直接执行）
+
 任务书里要把 `<S>`、`<项目根>` **展开成绝对路径字面量**，子代理不会替你展开。
 
 两个连带坑：
@@ -137,7 +141,7 @@ autoDebug 的 shell 权限是**按命令串前缀匹配**的：`shell *` = deny�
 
 ## 派发前自检清单
 
-- [ ] **命令形态**是否全部按 §命令形态 写（每条以 `bash <S>/scripts/safe_run.sh …` 开头、绝对路径字面量、无 `cd`/`&&`/重定向/行首 `VAR=`；`workdir` = `--project-root`）？写错一条即整轮 UNVERIFIED
+- [ ] **命令形态**是否全部按 §命令形态 写（mac 每条以 `bash <S>/scripts/safe_run.sh …` 开头、Windows 每条以 `<S>/scripts/safe_run.cmd …` 开头、绝对路径字面量、无 `cd`/`&&`/重定向/行首 `VAR=`；`workdir` = `--project-root`）？写错一条即整轮 UNVERIFIED
 - [ ] **是否先查过流程库**（`docs/test/debug-loop/flows/index.md`）？A 级命中就别写步骤清单（改派回放）；B 级命中必须先 `question` 用户同意，任务书里带授权声明；未命中才走逐步探索
 - [ ] 回放单是否写了「rc=6 ⇒ 登记需授权回报，不得自行 `--allow-confirm`」？是否写明「回放失败禁整流程重跑，用 `--from-step` 或回退探索」？
 - [ ] `.debug.env` 是否已就绪（主 agent/人工在项目根准备好）？autoDebug 档**没有写权限**、**不能自举** ⇒ 缺失时它会直接登记阻塞返回

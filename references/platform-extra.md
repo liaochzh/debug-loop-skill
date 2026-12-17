@@ -39,14 +39,19 @@ UI 自动化：优先 `smart_tap.sh`（Vision 定位 + Retina 换算 + 安全护
 
 ## Windows（<S>/scripts/windows/*.ps1）
 
-仅在 Windows 机器上执行（Flutter Windows 产物无法跨平台构建）。PowerShell 用法：
+仅在 Windows 机器上执行（Flutter Windows 产物无法跨平台构建）。Windows 无 bash：所有命令经原生入口
+`<S>/scripts/safe_run.cmd`（转调 `safe_run.ps1`；策略与退出码见 `references/permission-discipline.md`）执行。
+PowerShell 用法（先套入口，`<S>` 用绝对路径）：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File <S>\scripts\windows\build.ps1
-powershell -ExecutionPolicy Bypass -File <S>\scripts\windows\run.ps1     # stdout → build\debug\app.log
-powershell -ExecutionPolicy Bypass -File <S>\scripts\windows\logs.ps1 [-Tail 200] [-Filter 关键词]
-powershell -ExecutionPolicy Bypass -File <S>\scripts\windows\shot.ps1
+<S>/scripts/safe_run.cmd --profile build --project-root <项目根> -- powershell -NoProfile -ExecutionPolicy Bypass -File <S>/scripts/windows/build.ps1
+<S>/scripts/safe_run.cmd --project-root <项目根> -- powershell -NoProfile -ExecutionPolicy Bypass -File <S>/scripts/windows/run.ps1     # stdout → build\debug\app.log
+<S>/scripts/safe_run.cmd --project-root <项目根> -- powershell -NoProfile -ExecutionPolicy Bypass -File <S>/scripts/windows/logs.ps1 -Tail 200 -Filter 关键词
+<S>/scripts/safe_run.cmd --project-root <项目根> -- powershell -NoProfile -ExecutionPolicy Bypass -File <S>/scripts/windows/shot.ps1
 ```
+
+> `safe_run.ps1` 的 `powershell -File <脚本.ps1>` 形态只放行允许根（`$HOME/projects`、`%TEMP%` 及 skill 根）内的脚本；
+> 构建类长任务可加 `--timeout N` 或 `--background`（作业文件在 `<root>/build/debug/safe_run/`）。
 
 首次在 Windows 机使用前，按 `references/windows-setup.md` 验证环境。
 

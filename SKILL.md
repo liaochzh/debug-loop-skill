@@ -37,9 +37,17 @@ metadata:
   `ANDROID_SERIAL=<设备id>`（`android/*`、`snapshot.sh`、`tap_verify.sh`、`maestro/flow.sh` 同口径；无需拔线/关模拟器）。
   指定的设备不在线 ⇒ **直接失败**，不会静默换机。
   > 只认 **shell 环境变量**：写进 `.debug.env` 无效（那是项目常量档，未知键会被忽略并告警）。
-- 调用形式：`bash <S>/scripts/safe_run.sh [--profile P] -- bash <S>/scripts/<platform>/<script>.sh [args]`
+- 调用形式（平台分流）：
+  - **macOS / Linux**：`bash <S>/scripts/safe_run.sh [--profile P] -- bash <S>/scripts/<platform>/<script>.sh [args]`
+  - **Windows**（无 bash）：`<S>/scripts/safe_run.cmd [--profile P] [--project-root <项目根>] [--timeout N] [--background] -- <cmd...>`
+    （`.cmd` 内部转调同目录 `safe_run.ps1`；白名单 / 危险命令 / 敏感路径 / `--net` / `--timeout` / `--background` 由 ps1 执行。
+    也可直接调 `<S>/scripts/safe_run.ps1`，但**首选 `.cmd`**。退出码：`0` / 命令 rc 透传 / `2` 用法 / `117` fail-closed / `124` 超时 / `126` 策略拒绝）
   （沙箱入口为唯一形态；`<S>` 软链与 realpath 两形态都在白名单，见「权限纪律」）
-  > 下文各平台命令表里的 `bash <S>/scripts/…` 示例均为**裸形态**；实际执行时**一律**前置入口：`bash <S>/scripts/safe_run.sh [--profile P] -- <该命令>`（profile 放行清单见 `references/permission-discipline.md`）。
+  > 下文各平台命令表里的 `bash <S>/scripts/…` 示例均为**裸形态**；实际执行时**一律**前置入口：
+  > - macOS：`bash <S>/scripts/safe_run.sh [--profile P] -- <该命令>`
+  > - Windows：`<S>/scripts/safe_run.cmd [--profile P] -- <该命令>`（Windows 不执行 `.sh`；`windows/*.ps1` 用
+  >   `... -- powershell -NoProfile -ExecutionPolicy Bypass -File <S>/scripts/windows/xxx.ps1 ...` 形态）
+  > （profile 放行清单见 `references/permission-discipline.md`）。
 - **启动经济**：一次定位设备、一次 dump、一次读日志。禁止用 `--help`、`adb devices`、`ui.sh` 反复探路「确认状态」——脚本自身会给出事实与失败原因；重复探测既慢，又容易把「页面确实是空的」误判成「权限或环境坏了」。需要新事实时先问「上一条证据缺什么」。
 - **脚本的 `💡` 提示优先于自行重规划**：失败输出里的处置建议（降级路径、候选清单、`ui.sh rc=N`）就是下一手依据，先按提示做一次再换思路。
 - 解析优先级（由强到弱，**不得跳级**）：**语义/文本定位**（Maestro → `tap_snapshot.sh` → `ui.sh`/`findtap.sh`）＞ **Vision 视觉定位** ＞ **坐标**。
@@ -120,10 +128,10 @@ metadata:
 
 ### 权限纪律（执行前必读，作为 subagent 时**强制**）
 
-- **唯一执行入口**：所有命令经 `bash <S>/scripts/safe_run.sh [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令>`；白名单外裸跑 `bash <S>/scripts/*.sh` 秒拒（结构护栏，不是缺权限）。
+- **唯一执行入口**：macOS/Linux 经 `bash <S>/scripts/safe_run.sh [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令>`；Windows 经 `<S>/scripts/safe_run.cmd [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令>`（转调同目录 `safe_run.ps1`）。白名单外裸跑 / 直接调其他脚本秒拒（结构护栏，不是缺权限）。
 - **写面**：项目 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp`；`--profile build` 才放开整个项目根。`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.netrc`、Keychains 全拒；`.env*` 读不到，仅 `.debug.env` 可读。
 - **`<S>` 必须绝对路径**：`~` / `$HOME` / 相对路径不匹配白名单 ⇒ 秒拒。
-- **入口路径固定**：`<S>` = `/Users/lcr/.config/opencode/skills/debug-loop`（软链真名，小写 `projects`）；不要用 glob/ls/pwd 查找入口或确认工作目录——工作目录就是任务书给的 `--project-root`。
+- **入口路径固定**：macOS 的 `<S>` = `/Users/lcr/.config/opencode/skills/debug-loop`（软链真名，小写 `projects`）或 `/Users/lcr/projects/debug-loop-skill`；Windows 的 `<S>` = `C:/Users/<u>/.config/opencode/skills/debug-loop` 或 `C:/Users/<u>/projects/debug-loop-skill`（两平台 realpath 都必须写磁盘真名小写 `projects`）。不要用 glob/ls/pwd 查找入口或确认工作目录——工作目录就是任务书给的 `--project-root`。
 - **临时探针脚本**：写到项目 `docs/test/debug-loop/` 再用 safe_run 引用（edit 面白名单 `docs/test/*` 且沙箱 ui profile 可写 `docs/test/`）；不要写 `$TMPDIR/opencode/`（write/edit 面拒）或项目 `build/debug/`（subagent 写面 deny），项目内证据产物由脚本自身生成。
 - **`117` = 沙箱不可用（fail-closed）**：停下并回报，不得裸跑绕过；其余退出码是脚本自己的（`snapshot.sh` 的 `4` = 语义树为空，属正常观测）。
 - **必须交回主 agent**：`flutter build ios`（嵌套沙箱被系统拒，换 profile 也无效）、`devicectl install`（沙箱内能力缺失）、**宿主 `flutter run` 启动 iOS 真机 debug(JIT) 包**（沙箱内两样依赖都被拒；`devicectl process launch` / `run.sh --device` 冷启必停 iOS14 限制页，见 `references/ios-debug-launch.md`）、**起宿主 Appium 服务**（沙箱内起会继承 Seatbelt profile 成残废服务；主 agent 在宿主跑 `bash <S>/scripts/appium/host_server.sh ensure --project-root <项目根>`，子代理只复用，未就绪时 `ensure_appium_server` 返回 rc=3 并给指引）。回报写「需主 agent 在宿主机执行」。

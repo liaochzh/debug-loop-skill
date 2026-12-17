@@ -4,11 +4,17 @@
 
 ## 权限纪律（完整版）
 
-- **唯一执行入口 = 沙箱**：本 skill 的所有命令（含 skill 自己的脚本）一律经 `safe_run.sh` 执行：
-
-  ```bash
-  bash <S>/scripts/safe_run.sh [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令...>
-  ```
+- **唯一执行入口 = 沙箱**：本 skill 的所有命令（含 skill 自己的脚本）一律经入口执行（平台分流）：
+  - **macOS / Linux**（Seatbelt 沙箱）：
+    ```bash
+    bash <S>/scripts/safe_run.sh [--profile ui|build|ios|macos] [--project-root <proj>] -- <命令...>
+    ```
+  - **Windows**（无 bash / 无 Seatbelt）：
+    ```powershell
+    <S>/scripts/safe_run.cmd [--profile ui|build|ios|macos] [--project-root <proj>] [--timeout N] [--background] -- <命令...>
+    ```
+    `.cmd` 只做 PowerShell 定位与 fail-closed 透传，策略逻辑在同目录 `safe_run.ps1`（也可直接调它，但首选 `.cmd`）。
+    见下「Windows 入口（safe_run.cmd / safe_run.ps1）」。
 
   | profile | 用途 | 额外放行 |
   |---|---|---|
@@ -16,6 +22,23 @@
   | `build` | `flutter build` / `gradle` / `xcodebuild` | 写整个项目 + 缓存目录（含 `~/.pub-cache`、`~/.gradle`、`~/.android`、`~/.dart-tool`、**Flutter SDK 的 `bin/cache`**），**且允许出网**（依赖下载；证书校验放行 trustd 通道） |
   | `ios` | `xcrun simctl` / `devicectl` / 模拟器截图 | 补 CoreSimulator / diskimaged 等 mach 通道 |
   | `macos` | `screencapture` / `cliclick` / 智能点击 | 补 WindowServer / CARenderServer / 服务发现通道 |
+
+  **Windows 入口（safe_run.cmd / safe_run.ps1，原生 PowerShell，不依赖 bash）**
+  - CLI 与 mac 对齐：`--profile ui|build|ios|macos`（缺省 `ui`）、`--net` / `--no-net`、`--project-root <dir>`、`--` 后接命令；
+    另有 `--timeout <秒>`（超时杀进程树，rc=124）与 `--background`（WMI 脱离启动，作业文件写
+    `<root>/build/debug/safe_run/<job_id>.{log,pid,exit,cmd,runner.ps1}`，立即返回 `job_id/pid/log/exit_file`）。
+  - 策略（非内核沙箱，是包装器白名单/模式策略）：命令 head 白名单（`git`/`adb`/`maestro`/`flutter`/`dart`/`python`/
+    `powershell -File *.ps1`（脚本限允许根内）/只读 cmdlet 等）；危险命令/模式 block（`rm -rf`、`Remove-Item -Recurse|-Force`、
+    `format`/`shutdown`/`reg`/`sudo`/`iex` 等）；敏感路径 block（`.env` 家族除 `.debug.env`、`.ssh`/`.aws`/`.gnupg`/
+    `.netrc`/`auth.json`/`.local/share/opencode`）；`--net` 默认 `build` 开、其余关，关时拦网络客户端与
+    `git push/pull/fetch/clone/submodule`（开时打 `[safe_run] WARN`）。
+  - `--project-root` 只接受 `$HOME/projects`、`$HOME/Projects`、`%TEMP%`；缺省且 cwd 不在白名单时根收窄到
+    `%TEMP%/opencode`（stderr 提示）。导出 `SAFE_RUN_PROFILE` / `SAFE_RUN_NET` 给子进程。
+  - **退出码**：`0` 成功 / 命令 rc 原样透传 / `2` 用法错 / `117` fail-closed（缺 powershell 或 ps1 / 目录或作业文件
+    建不出来，命令未执行）/ `124` 超时 / `126` 被白名单、危险模式、敏感路径或禁网策略拒绝。
+  - **已知限制（如实）**：Windows 没有 Seatbelt 式每进程沙箱 ⇒ **写面不由内核收窄**，网络拦截是命令级 best-effort
+    （不是端口级过滤）；白名单/危险模式/敏感路径/禁网检查是这层包装器能强制执行的边界。被执行的脚本继承当前用户全部权限。
+    另外 PowerShell 子进程里 `curl` 等别名指向 `Invoke-WebRequest`（要真 curl 用 `curl.exe`）。
 
   - **沙箱是唯一执行边界**：写面只到项目 `build/`、`docs/test/`、`$TMPDIR`、`/private/tmp`（`--profile build` 才放开整个项目根），
     外加调试工具的缓存目录 `~/.maestro`、`~/.appium`、`~/Library/Logs/maestro`（maestro 解包依赖/写日志锁需要，所有 profile 都有）；
@@ -34,10 +57,10 @@
     iOS 真机链路已放行 **usbmuxd 本机 unix socket**（`libimobiledevice`：`idevice_id`/`ideviceinfo`/`idevicesyslog`；
     `xctrace list devices` 在沙箱内不可用，设备枚举自动回退 `devicectl` / `idevice_id`）；
     默认禁网（仅放行 adb `5037` / appium `4723` 的**本机**端口；另允许 `bind` 本机任意端口，仅 adb 起 daemon 需要）。
-  - `--project-root` 缺省取 `$PWD`；**只接受白名单根**（`~/projects`、`/Volumes`、`/private/tmp`、`$TMPDIR`），
+  - `--project-root` 缺省取 `$PWD`；**只接受白名单根**（macOS：`~/projects`、`/Volumes`、`/private/tmp`、`$TMPDIR`；Windows 见上），
     且拒绝 `$HOME` / `/` 本体。缺省且 `$PWD` 不在白名单时**写面自动收窄到 `$TMPDIR`**（stderr 会提示）；
     要写项目内产物必须显式传项目根。需要新根改 `safe_run.sh` 的 `ALLOW_ROOTS`。
-  - **退出码**：`2` = 用法错；**`117` = 沙箱不可用**（fail-closed，命令根本没跑）。
+  - **退出码**：`2` = 用法错；**`117` = 沙箱不可用**（fail-closed，命令根本没跑）；Windows 另见上（`124` 超时 / `126` 策略拒绝）。
     遇到 `117` 必须停下并回报「沙箱不可用」，**不得**绕过入口裸跑命令。
     ⚠️ 其余退出码是**命令自己的**、原样透传：例如 `snapshot.sh` 的 `rc=4` = 语义树为空（正常观测，见「页面观测阶梯」），
     **不要**把 `4` 当成沙箱故障。
@@ -103,7 +126,7 @@
   - 去重/排序 → `scripts/sort.sh [-u] [-r] [-n] [-k <列>] [-o <文件>]`；临时探针脚本用 write/edit 工具写到项目 `docs/test/debug-loop/`（edit 面白名单 `docs/test/*`，沙箱 ui profile 可写）；不要在 write/edit 工具里写 `$TMPDIR/opencode/`（edit 面拒）。
 - **多步逻辑**：优先写进 skill 内脚本；一次性编排可经入口内联（同段内可用 `&&`，但不得出现下列禁字符）：
   `bash <S>/scripts/safe_run.sh -- sh -c 'cd <项目根> && <命令1> && <命令2>'`。
-- **入口命令字符禁令（整条字符串匹配，引号内也算）**：`|`、`>`、`<`、反引号、`$(` 五类字符出现在**入口命令任意位置**（包括单/双引号内、包括 `safe_run.sh --` 后的参数）都会命中全局 guard deny 五件套（`*|*`、`*>*`、`*<*`、`*$(*` 与反引号 deny），整条被拒，与沙箱白名单无关。
+- **入口命令字符禁令（整条字符串匹配，引号内也算）**：`|`、`>`、`<`、反引号、`$(` 五类字符出现在**入口命令任意位置**（包括单/双引号内、包括 `safe_run.sh --` / Windows `safe_run.cmd --` 后的参数）都会命中全局 guard deny 五件套（`*|*`、`*>*`、`*<*`、`*$(*` 与反引号 deny），整条被拒，与沙箱白名单无关。
   - 多模式匹配：不要写 `grep -E "A|B"` / `logs.sh --grep "A|B"` ⇒ 改用多个 `-e`（`grep -e A -e B`）或分次调用；`logs.sh --grep` 只传单一模式。
   - 不要 `cmd | head` / `cmd | grep` / `2>&1` / `echo x > f`（重定向一律被拒；需要落盘让脚本自带输出或由 write/edit 工具写证据）；`adb shell "... | grep"` 改为单独取全量输出后用 grep 工具筛选。
   - 禁止 `;` / `&&` 串联**裸命令**（绕过沙箱入口）；串联逻辑放进脚本或同一条 `safe_run.sh -- sh -c ...` 的引号内（引号内仍不得出现上述五类字符）。

@@ -52,5 +52,9 @@ powershell -ExecutionPolicy Bypass -File $S\shot.ps1
 
 - `Start-Process -RedirectStandardOutput` 每次启动覆盖日志（与 macOS/iOS 行为一致）
 - 远程桌面断开/最小化时 CopyFromScreen 可能截出黑图或失败
-- opencode 权限：在 Windows 机的 `opencode.jsonc` 中为 autoDebug 追加：
-  `"powershell *": "allow"`、`"pwsh *": "allow"`
+- opencode 权限：**不要**给 autoDebug 开 `"powershell *": "allow"` / `"pwsh *": "allow"`（等于放开任意脚本）。
+  autoDebug 的 Windows 执行入口由派生配置的 overlay 收窄放行：`<S>/scripts/safe_run.cmd *`（首选，转调
+  `safe_run.ps1`）与 `<S>/scripts/safe_run.ps1 *`（junction 与 realpath 两形态 + 小写家目录孪生）。
+  策略/退出码/已知限制见 `references/permission-discipline.md`「Windows 入口」。
+- `safe_run.ps1` 是**包装器策略**不是内核沙箱：写面不由内核收窄（由命令白名单/危险模式/敏感路径约束），
+  禁网为命令级 best-effort；长任务用 `--background`，超时用 `--timeout N`（rc=124）。
