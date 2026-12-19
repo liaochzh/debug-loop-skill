@@ -2,8 +2,8 @@
 # safe_run.sh — 在 macOS Seatbelt 沙箱内执行命令（debug-loop 的唯一 shell 入口）
 #
 # 用法：
-#   safe_run.sh [--profile ui|build|ios|macos] [--net|--no-net]
-#               [--project-root DIR] -- <cmd...>
+#   safe_run.sh [--profile ui|build|ios|macos] [--net|--no-net] [--project-root DIR] -- <cmd...>
+#   safe_run.sh [--profile ...] [--net|--no-net] [--project-root DIR] --script <脚本文件> [-- <脚本参数...>]
 #
 # 设计要点：
 #   · fail-closed：sandbox-exec 缺失 / profile 写失败 ⇒ 退出 117，**绝不执行原命令**；
@@ -13,7 +13,7 @@
 #   · `--project-root` 只接受白名单根（见 ALLOW_ROOTS），防止把家目录当项目根治逃逸。
 #   · 执行前导出 SAFE_RUN_PROFILE（= profile 名）与 SAFE_RUN_NET（on/off），供被调脚本做能力降级判断。
 #
-# 退出码：0 命令成功 / 其余透传命令退出码 / 2 用法错 / 117 沙箱不可用（fail-closed）
+# 退出码：0 命令成功 / 其余透传命令退出码 / 2 用法错（含 --script 校验失败） / 117 沙箱不可用（fail-closed）
 #
 # ⚠ 117 是**本脚本自用**的错误码，与命令自身的退出码区分开（命令 rc=4 会原样透传，
 #   例如 `snapshot.sh` 的 rc=4 = 语义树为空，属正常观测，不能误判成沙箱故障）。
@@ -24,6 +24,9 @@ PROFILE_KIND="ui"
 NET_MODE="auto"
 ROOT=""
 CMD=()
+SCRIPT=""
+SCRIPT_ARGS=()
+SAW_DD=0
 
 usage() {
   sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
@@ -47,20 +50,29 @@ take_value() {   # $1=选项名  $2=候选值  $3=当前参数个数
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile)        take_value "$1" "${2:-}" $#; PROFILE_KIND="$VAL"; shift 2 ;;
+    --script)         take_value "$1" "${2:-}" $#; SCRIPT="$VAL";        shift 2 ;;
     --net)            NET_MODE="on";  shift ;;
     --no-net)         NET_MODE="off"; shift ;;
     --project-root)   take_value "$1" "${2:-}" $#; ROOT="$VAL";         shift 2 ;;
-    --)               shift; break ;;
+    --)               SAW_DD=1; shift; break ;;
     -h|--help)        usage; exit 0 ;;
     --*=*)            die_usage "不支持 '--opt=value' 形态，请用空格分隔（当前：$1）" ;;
     *)                break ;;
   esac
 done
-CMD=("$@")
 
-if [ "${#CMD[@]}" -eq 0 ]; then
-  echo "safe_run: 缺少命令（用法：safe_run.sh [--profile P] -- <cmd...>）" >&2
-  exit 2
+if [ -n "$SCRIPT" ]; then
+  # `--script` 模式：`--` 之后的参数全部作为脚本位置参数；没有 `--` 时不允许附带参数。
+  if [ "$SAW_DD" -eq 0 ] && [ $# -gt 0 ]; then
+    die_usage "--script 形态的脚本参数必须放在 '--' 之后（当前多出：$1）"
+  fi
+  SCRIPT_ARGS=("$@")
+else
+  CMD=("$@")
+  if [ "${#CMD[@]}" -eq 0 ]; then
+    echo "safe_run: 缺少命令（用法：safe_run.sh [--profile P] -- <cmd...>）" >&2
+    exit 2
+  fi
 fi
 case "$PROFILE_KIND" in
   ui|build|ios|macos) ;;
@@ -218,6 +230,49 @@ real_path_of() {   # $1=绝对路径
   fi
   canon_path "$r"
 }
+
+# ---- `--script` 校验（全部在进入沙箱前完成；任一失败 exit 2，不执行任何内容）----
+#   · 解析真实路径（real_path_of + canon_path，消软链链/..）；
+#   · 真实路径不得落在沙箱 deny 的敏感面（含软链最终指向）；
+#   · 真实路径必须位于已通过 ALLOW_ROOTS 校验的 $ROOT 之下；
+#   · 必须是已存在的普通文件且可读。
+SCRIPT_REAL=""
+if [ -n "$SCRIPT" ]; then
+  case "$SCRIPT" in
+    /*) _script_abs="$SCRIPT" ;;
+    *)  _script_abs="${PWD}/$SCRIPT" ;;
+  esac
+  if ! SCRIPT_REAL="$(real_path_of "$_script_abs")" || [ -z "$SCRIPT_REAL" ]; then
+    die_usage "--script 路径无法解析（不存在/断链/成环/超过 10 跳）：${SCRIPT}"
+  fi
+  HOME_REAL="$(real_path_of "$HOME_DIR" 2>/dev/null)" || HOME_REAL="$HOME_DIR"
+  _scr_sensitive=0
+  for _scr_h in "$HOME_DIR" "$HOME_REAL"; do
+    [ -n "$_scr_h" ] || continue
+    case "$SCRIPT_REAL" in
+      "${_scr_h}/.config/opencode"|"${_scr_h}/.config/opencode/"*|\
+      "${_scr_h}/.local/share/opencode"|"${_scr_h}/.local/share/opencode/"*|\
+      "${_scr_h}/.ssh"|"${_scr_h}/.ssh/"*|\
+      "${_scr_h}/.aws"|"${_scr_h}/.aws/"*|\
+      "${_scr_h}/.gnupg"|"${_scr_h}/.gnupg/"*|\
+      "${_scr_h}/Library/Keychains"|"${_scr_h}/Library/Keychains/"*)
+        _scr_sensitive=1 ;;
+    esac
+  done
+  if [ "$_scr_sensitive" -eq 1 ]; then
+    die_usage "--script 位于敏感目录（沙箱 deny 面，禁止执行）：${SCRIPT_REAL}"
+  fi
+  case "${SCRIPT_REAL}/" in
+    "${ROOT%/}/"*) ;;
+    *) die_usage "--script 不在项目根之下（${ROOT}）：${SCRIPT_REAL}" ;;
+  esac
+  if [ ! -f "$SCRIPT_REAL" ]; then
+    die_usage "--script 必须是已存在的普通文件：${SCRIPT_REAL}"
+  fi
+  if [ ! -r "$SCRIPT_REAL" ]; then
+    die_usage "--script 文件不可读：${SCRIPT_REAL}"
+  fi
+fi
 
 # 写面放行一条目录：**字面路径 + 真实路径**双份。
 # ⚠️ Seatbelt 的 allow 按 vnode 的**真实路径**匹配：`~/.gradle` → `/Volumes/<盘>/dev/.gradle` 时，
@@ -531,5 +586,14 @@ SAFE_RUN_PROFILE="$PROFILE_KIND"
 SAFE_RUN_NET="$NET_MODE"
 export SAFE_RUN_PROFILE SAFE_RUN_NET
 
-"$SBD" -f "$PROF" -- "${CMD[@]}"
+if [ -n "$SCRIPT_REAL" ]; then
+  # 工作目录保持调用方 cwd（不 cd）；脚本内可自由使用管道/重定向，沙箱仍是执行边界。
+  if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
+    "$SBD" -f "$PROF" -- /bin/bash "$SCRIPT_REAL" "${SCRIPT_ARGS[@]}"
+  else
+    "$SBD" -f "$PROF" -- /bin/bash "$SCRIPT_REAL"
+  fi
+else
+  "$SBD" -f "$PROF" -- "${CMD[@]}"
+fi
 exit $?
