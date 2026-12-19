@@ -63,54 +63,22 @@ metadata:
 
 `build.sh` 未指定 `--release`/`--profile` 时一律补 `--debug`；构建产物按三级解析（显式覆盖 > 锁文件 > 输出目录最新）并写 `build/debug/.last_<platform>_*`；运行时 ID 以产物为准。细则见 [references/artifact-resolution.md](references/artifact-resolution.md)。内测埋点包见 `references/ios-metrics.md`（须宿主机执行，沙箱内 rc=3）。
 
-## 平台路由
+## 平台路由与命令索引
 
-| 目标平台 | 脚本目录 | 结构化快照 | 能力 |
-|---|---|---|---|
-| Android 真机/模拟器 | `<S>/scripts/android/` | ✅ `snapshot.sh` | ★完整：构建/启动/日志/截图/UI 点击滑动（**Flutter 与原生工程均可用**；原生工程无 `build.sh`） |
-| Android/iOS 模拟器 语义 UI | `<S>/scripts/maestro/` | —（`assert_batch.sh` 批量断言） | ★无障碍语义定位点击/断言（跨端同 YAML，无需坐标）——**限 Flutter 工程**；⚠️ **iOS 模拟器在沙箱内不可用**（rc=3） |
-| iOS 模拟器 | `<S>/scripts/ios/` | ⚠️ 仅沙箱外（`maestro hierarchy`；沙箱内 rc=3 降级为 `shot.sh`+`logs.sh`） | 启动/安装/日志/截图（UI 操作走 Maestro）；构建 `build.sh` **仅沙箱外** |
-| iOS 真机 | `<S>/scripts/ios/`（命令加 `--device`） | ✅（需 profile/release 包） | 安装启动（`devicectl`；安装沙箱内不可用）、日志 `idevicesyslog`、截图 `devicectl capture`；**构建 `build.sh --device` 只能在宿主机**。⚠️ debug(JIT) 包只能由宿主 `flutter run` 启动，速判见 `references/ios-debug-launch.md` |
-| iOS 真机 语义 UI | `<S>/scripts/appium/` | ✅（Appium page source） | 语义 UI（xcuitest；需 Apple 签名/TeamID）——**限 Flutter 工程** |
-| macOS desktop | `<S>/scripts/macos/` | ⚠️ 实验（Appium mac2） | 构建/启动/日志/截图/智能点击（Vision）+ Appium mac2（实验）；坐标点击 `tap_snapshot.sh --platform macos`（实验） |
-| Windows desktop | `<S>/scripts/windows/` | ❌ 退回截图 | 构建/启动/日志/截图（需在 Windows 机执行） |
-
-单元测试（仅 Flutter）：`bash <S>/scripts/test.sh [路径]`；脚本层回归统一入口：`bash <S>/scripts/test_all.sh`（rc `0` 全过 / `1` 有失败 / `2` 用法错），九项清单与测试钩子见 [references/test-all.md](references/test-all.md)。
+完整平台路由表（Android / Maestro / iOS 模拟器·真机 / Appium / macOS / Windows）、模拟器 vs 真机前置、各平台命令索引（含 Android 高频约束、Maestro、Vision、测试分层）→ [references/platform-and-commands.md](references/platform-and-commands.md)。
+速查：Android 真机/模拟器走 `<S>/scripts/android/`（完整）；语义 UI 走 Maestro（限 Flutter，iOS 模拟器沙箱内 rc=3）；iOS 真机走 `ios/` + `appium/`（构建仅宿主机）；macOS / Windows 走 `macos/`、`windows/`。单元测试 `bash <S>/scripts/test.sh [路径]`；脚本层回归统一入口 `bash <S>/scripts/test_all.sh`（rc `0` 全过 / `1` 有失败 / `2` 用法错），清单见 [references/test-all.md](references/test-all.md)。
 
 ## 长任务后台模式（bg.sh）
 
-`flutter build`（Android 常 >120s / iOS 常 >300s）、`adb install`、Maestro 冷启动（60~180s）会超过 shell 工具 **120s 前台默认超时**被强杀；被 harness 转成后台 shell 后本会话无回收手段、将永久 `running`。凡预估 >60s 或耗时不稳的命令一律 `bg.sh`，**禁止前台直调**：`build.sh`、`install.sh`、`run.sh`、`maestro/*`、`appium/*`、`driver.py`、`integration_test`（`ios/build.sh` 除外，须在宿主机跑）。
-
-```bash
-bash <S>/scripts/bg.sh start android/build.sh --debug   # 立即返回 job_id（<1s）
-bash <S>/scripts/bg.sh wait <job_id> --timeout 100      # 短轮询，尾附 60 行日志
-bash <S>/scripts/bg.sh status <job_id>                   # RUNNING / DONE / FAILED / LOST
-bash <S>/scripts/bg.sh logs <job_id> -n 50               # 观察进度
-bash <S>/scripts/bg.sh list                              # 最近 10 个 job
-bash <S>/scripts/bg.sh kill <job_id>                     # 终止仍在跑的 job（TERM→KILL）
-```
-
-- **轮询规范**：`wait` 必须短轮询（`--timeout ≤ 100`，返回 10 就再 wait）；日志静止 ≠ 卡死（Gradle 依赖解析可 8 分钟无输出），判卡死只看 `status` 返回 `LOST` 或进程消失。
-- **退出码**：`0` 成功 / `1` 任务失败 / `2` 用法 / `3` 被强杀(LOST) / `10` 仍在执行。
-- **收尾自检（回报前强制）**：① `bg.sh list` 只允许 `DONE`/`FAILED`/`LOST`，有 `RUNNING` 先 `wait` 到终态；② 无用途的 `RUNNING` ⇒ `bg.sh kill <job_id>`，不得留着结束会话；③ 若前台命令已被 harness 转成后台 shell ⇒ 立即停止等待，回报写明「遗留后台 shell（id + cwd + 命令）交由父会话或用户终止」。
-- 完整细则见 [references/bg-jobs.md](references/bg-jobs.md)。
+强制：凡预估 >60s 或耗时不稳的命令一律 `bg.sh`，**禁止前台直调**（`build.sh`、`install.sh`、`run.sh`、`maestro/*`、`appium/*`、`driver.py`、`integration_test`；`ios/build.sh` 须宿主机跑除外）。核心命令 `bg.sh start <脚本> [args]` / `wait <id> --timeout 100` / `status` / `logs -n 50` / `list` / `kill`。
+- **轮询规范**：`wait` 短轮询（`--timeout ≤ 100`）；日志静止 ≠ 卡死，判卡死只看 `status` 返回 `LOST` 或进程消失。
+- **退出码**：`0` 成功 / `1` 任务失败 / `2` 用法 / `3` 强杀(LOST) / `10` 仍在执行。
+- **收尾自检（回报前强制）**：① `bg.sh list` 只允许 `DONE`/`FAILED`/`LOST`，有 `RUNNING` 先 `wait` 到终态；② 无用途 `RUNNING` ⇒ `bg.sh kill <job_id>`；③ 前台命令已被 harness 转成后台 shell ⇒ 回报写明「遗留后台 shell（id + cwd + 命令）交由父会话或用户终止」。
+- 完整细则（命令示例、退出码契约、轮询与收尾）见 [references/bg-jobs.md](references/bg-jobs.md)。
 
 ## 修改脚本前必读
 
 改 `scripts/**/*.sh`（尤其 `bg.sh` / `test_bg.sh`）前先读 [references/script-maintenance.md](references/script-maintenance.md)。两条硬约束：变量后紧跟中文/全角标点时写 `${VAR}`；`usage()` 按内容边界截取头部、**禁止硬编码行号**。
-
-## 模拟器 vs 真机
-
-日常调试 + agent 自动化优先模拟器；真机仅用于最终回归验证、性能/功能实测。启动模拟器：Android `flutter emulators --launch <avd_name>`（或 `$ANDROID_HOME/emulator/emulator -avd <name>`）；iOS `open -a Simulator` + `xcrun simctl boot <device_udid>`。iOS 真机前置（USB + 已配对 + 开发者模式）、默认 `--profile`；命令与锁文件见 [references/platform-extra.md](references/platform-extra.md)，debug 包运行中取证交回见 `references/ios-debug-launch.md`。
-
-## 平台命令索引
-
-- **Android（`<S>/scripts/android/`）**：命令表见 [references/commands-detail.md](references/commands-detail.md)。高频：`build.sh` 未指定模式会补 `--debug`；`run.sh` = force-stop → install → am start（安装耗时不稳，走 `bg.sh`）；等日志签名用 `logwatch.sh <签名> [超时≤100s]`（不要手拼 `adb logcat --pid=$PID` 轮询）；`tap.sh --text` 是字面包含、三失败态均 `rc=1`，目标不在当前屏用 `findtap.sh`。
-- **Maestro（`<S>/scripts/maestro/` — Android / iOS 模拟器）**：命令表、可选参数与 YAML 见 [references/maestro-flow-snippets.md](references/maestro-flow-snippets.md)。沙箱内 iOS 模拟器 rc=3 不可用；依赖 Flutter **Semantics Tree**（无文本控件须 App 侧包 `Semantics`）；真机/冷启动首选 `bg.sh` 包装。
-- **Vision（`<S>/scripts/vision/`）与 UI 复现循环**：命令与参数见 [references/commands-detail.md](references/commands-detail.md)；复现循环、UI 操作优先级、Vision 调用路由与 API Key 见 [references/vision-routing.md](references/vision-routing.md)。
-- **iOS 模拟器（`<S>/scripts/ios/`）**：命令表与边界见 [references/platform-extra.md](references/platform-extra.md)。`build.sh` **只能在宿主机跑**；模拟器 UI 走 Maestro（沙箱内 rc=3 ⇒ 降级 `shot.sh` + `logs.sh`），真机走 `appium/`（需 `IOS_TEAM_ID`）。
-- **其他平台（Appium / macOS / Windows）**：命令表与排障见 [references/platform-extra.md](references/platform-extra.md)。Appium 不可逆副作用（自动签名会注册设备、占团队年度额度）；Appium 输入默认清空+读回校验，密码 `--mask`、敏感值 `--text-from`；macOS `smart_tap.sh`/`smart_assert.sh` 护栏与排障见 `references/macos-smart.md`。
-- **测试分层**：能 unit 不 widget，能 widget 不 integration；integration_test 拆成多个独立 test 文件、模拟器优先、走 `bg.sh`。层级/命令/耗时表见 [references/commands-detail.md](references/commands-detail.md)。
 
 ## 角色协作
 
